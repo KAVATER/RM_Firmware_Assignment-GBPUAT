@@ -11,6 +11,7 @@ typedef struct {
     bool          has_last_sample;
     int32_t       last_t_s;
     uint32_t      processed_count;
+    uint32_t      rejected_count;
     /* Forward declarations / state structs for your core modules:
      * signal_path_t  sig;
      * fault_det_t    faults;

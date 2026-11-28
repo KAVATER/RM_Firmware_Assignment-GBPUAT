@@ -1,6 +1,42 @@
 /* app_rm_core.c */
 #include "app_rm_core.h"
 #include "hal_uart.h"
+#include "hal_platform.h"
+
+static void u32_to_str(uint32_t val, char *buf, size_t buf_size)
+{
+    char tmp[12];
+    size_t len = 0U;
+    size_t i;
+
+    if (buf == NULL || buf_size == 0U) {
+        return;
+    }
+
+    if (val == 0U) {
+        if (buf_size >= 2U) {
+            buf[0] = '0';
+            buf[1] = '\0';
+        } else {
+            buf[0] = '\0';
+        }
+        return;
+    }
+
+    while (val > 0U && len < sizeof(tmp)) {
+        tmp[len++] = (char)('0' + (val % 10U));
+        val /= 10U;
+    }
+
+    if (len >= buf_size) {
+        len = buf_size - 1U;
+    }
+
+    for (i = 0U; i < len; i++) {
+        buf[i] = tmp[len - 1U - i];
+    }
+    buf[len] = '\0';
+}
 
 void app_init(app_ctx_t *app)
 {
@@ -12,6 +48,7 @@ void app_init(app_ctx_t *app)
     app->has_last_sample = false;
     app->last_t_s = 0;
     app->processed_count = 0U;
+    app->rejected_count = 0U;
 }
 
 bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
@@ -26,6 +63,7 @@ bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
 bool app_step_one_sample(app_ctx_t *app)
 {
     adc_sample_t s;
+    char val_buf[16];
 
     if (app == NULL) {
         return false;
@@ -33,6 +71,21 @@ bool app_step_one_sample(app_ctx_t *app)
 
     if (!sample_ring_pop(&app->ring, &s)) {
         return false;
+    }
+
+    if (app->has_last_sample) {
+        if (s.t_s <= app->last_t_s) {
+            u32_to_str((uint32_t)s.adc_counts, val_buf, sizeof(val_buf));
+            hal_log_event(s.t_s, "SAMPLE_REJECTED", "", "", val_buf);
+            app->rejected_count++;
+            return true;
+        }
+
+        if ((s.t_s - app->last_t_s) > 1) {
+            uint32_t missing = (uint32_t)(s.t_s - app->last_t_s - 1);
+            u32_to_str(missing, val_buf, sizeof(val_buf));
+            hal_log_event(s.t_s, "DATA_GAP", "", "", val_buf);
+        }
     }
 
     app->has_last_sample = true;

@@ -203,9 +203,64 @@ void test_hal_csv_replay_ordering_and_outputs(void)
     (void)remove("modbus_responses.csv");
 }
 
+void test_app_timestamp_reject_and_gap(void)
+{
+    const char *adc_csv = "test_ts_adc_fixture.csv";
+    const char *req_csv = "test_ts_req_fixture.csv";
+    char *argv_fake[3];
+    FILE *fp;
+    char buf[512];
+    size_t n;
+
+    write_text_file(adc_csv,
+                    "t_s,adc_counts\n"
+                    "100,2100\n"
+                    "100,2101\n"
+                    "99,2102\n"
+                    "108,2103\n");
+    write_text_file(req_csv, "t_s,frame_hex\n");
+
+    argv_fake[0] = "run_tests";
+    argv_fake[1] = (char *)adc_csv;
+    argv_fake[2] = (char *)req_csv;
+
+    app_init(&s_test_app);
+    TEST_ASSERT_TRUE(hal_platform_init(3, argv_fake));
+
+    while (!hal_platform_is_done()) {
+        hal_platform_step();
+        while (app_step_one_sample(&s_test_app)) {
+        }
+    }
+    hal_platform_shutdown();
+
+    TEST_ASSERT_EQUAL_UINT32(2U, s_test_app.processed_count);
+    TEST_ASSERT_EQUAL_UINT32(2U, s_test_app.rejected_count);
+    TEST_ASSERT_EQUAL_INT32(108, s_test_app.last_t_s);
+
+    fp = fopen("events.csv", "r");
+    TEST_ASSERT_NOT_NULL(fp);
+    n = fread(buf, 1U, sizeof(buf) - 1U, fp);
+    buf[n] = '\0';
+    fclose(fp);
+
+    TEST_ASSERT_EQUAL_STRING(
+        "t_s,event,from,to,value\n"
+        "100,SAMPLE_REJECTED,,,2101\n"
+        "99,SAMPLE_REJECTED,,,2102\n"
+        "108,DATA_GAP,,,7\n",
+        buf);
+
+    (void)remove(adc_csv);
+    (void)remove(req_csv);
+    (void)remove("events.csv");
+    (void)remove("modbus_responses.csv");
+}
+
 void run_rm_core_tests(void)
 {
     RUN_TEST(test_sample_ring_push_pop_and_wrap);
     RUN_TEST(test_app_drain_samples_until_timestamp);
     RUN_TEST(test_hal_csv_replay_ordering_and_outputs);
+    RUN_TEST(test_app_timestamp_reject_and_gap);
 }
