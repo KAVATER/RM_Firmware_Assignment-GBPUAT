@@ -6,17 +6,20 @@
 #include <stdbool.h>
 #include "sample_ring.h"
 #include "fault_det.h"
+#include "median_filter.h"
 
 typedef struct {
-    sample_ring_t ring;
-    bool          has_last_sample;
-    int32_t       last_t_s;
-    uint32_t      processed_count;
-    uint32_t      rejected_count;
-    fault_det_t   fault_det;         /* open/short/stuck detector           */
-    uint32_t      fault_active_count; /* samples skipped while fault active */
+    sample_ring_t  ring;
+    bool           has_last_sample;
+    int32_t        last_t_s;
+    uint32_t       processed_count;    /* samples that passed ts+range gate   */
+    uint32_t       rejected_count;     /* out-of-order / duplicate timestamps */
+    fault_det_t    fault_det;          /* open/short detector                 */
+    uint32_t       fault_active_count; /* samples blocked by active fault     */
+    median_filter_t median_filt;       /* median-of-5 spike filter            */
+    bool           filter_primed;      /* true once 5 in-range samples loaded */
+    uint16_t       last_median;        /* last valid median (or 0x8000)       */
     /* Forward declarations / state structs for your core modules:
-     * signal_path_t  sig;
      * alarm_sm_t     alarm;
      * modbus_ctx_t   modbus;
      */

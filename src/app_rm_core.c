@@ -8,7 +8,7 @@
 /* ------------------------------------------------------------------ */
 static void u32_to_str(uint32_t val, char *buf, size_t buf_size)
 {
-    char tmp[12];
+    char   tmp[12];
     size_t len = 0U;
     size_t i;
 
@@ -53,12 +53,15 @@ void app_init(app_ctx_t *app)
 
     sample_ring_init(&app->ring);
     fault_det_init(&app->fault_det);
+    median_filter_reset(&app->median_filt);
 
-    app->has_last_sample  = false;
-    app->last_t_s         = 0;
-    app->processed_count  = 0U;
-    app->rejected_count   = 0U;
+    app->has_last_sample   = false;
+    app->last_t_s          = 0;
+    app->processed_count   = 0U;
+    app->rejected_count    = 0U;
     app->fault_active_count = 0U;
+    app->filter_primed     = false;
+    app->last_median       = 0x8000U;
 }
 
 bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
@@ -76,6 +79,7 @@ bool app_step_one_sample(app_ctx_t *app)
     bool          fault_active;
     bool          just_cleared = false;
     fault_type_t  prev_fault;
+    uint16_t      median = 0x8000U;
 
     if (app == NULL) {
         return false;
@@ -91,7 +95,7 @@ bool app_step_one_sample(app_ctx_t *app)
             u32_to_str((uint32_t)s.adc_counts, val_buf, sizeof(val_buf));
             hal_log_event(s.t_s, "SAMPLE_REJECTED", "", "", val_buf);
             app->rejected_count++;
-            return true;   /* consumed, do NOT update last_t_s */
+            return true;   /* consumed; do NOT update last_t_s */
         }
 
         if ((s.t_s - app->last_t_s) > 1) {
@@ -108,26 +112,33 @@ bool app_step_one_sample(app_ctx_t *app)
     prev_fault   = fault_det_active_type(&app->fault_det);
     fault_active = fault_det_update(&app->fault_det, s.adc_counts, &just_cleared);
 
-    /* Log fault ONSET (transition to a new fault type) */
     if (fault_active) {
         fault_type_t cur = fault_det_active_type(&app->fault_det);
         if (prev_fault == FAULT_NONE) {
             /* Fault just started — log onset */
-            hal_log_event(s.t_s, fault_det_type_str(cur), "HEALTHY",
-                          fault_det_type_str(cur), "");
+            hal_log_event(s.t_s, fault_det_type_str(cur),
+                          "HEALTHY", fault_det_type_str(cur), "");
         }
         app->fault_active_count++;
-        return true;   /* sample consumed; does NOT enter median filter */
+        return true;   /* does NOT enter filter */
     }
 
-    /* Log fault CLEAR */
+    /* Log fault CLEAR and reset the median window */
     if (just_cleared) {
         hal_log_event(s.t_s, "FAULT_CLEAR",
                       fault_det_type_str(prev_fault), "HEALTHY", "");
+        median_filter_reset(&app->median_filt);
+        app->filter_primed = false;
+        app->last_median   = 0x8000U;
     }
 
-    /* -------- Stage 3+: Signal path (median, PT100, smooth) ----------- */
-    /* TODO: implemented in later steps */
+    /* -------- Stage 3: Median-of-5 spike filter ----------------------- */
+    app->filter_primed = median_filter_push(&app->median_filt,
+                                             s.adc_counts, &median);
+    app->last_median   = app->filter_primed ? median : 0x8000U;
+
+    /* -------- Stage 4+: PT100 conversion, smooth, alarm (future steps)- */
+
     app->processed_count++;
     return true;
 }

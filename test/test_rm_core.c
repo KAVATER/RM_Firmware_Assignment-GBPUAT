@@ -8,6 +8,7 @@
 #include "hal_time.h"
 #include "hal_gpio.h"
 #include "fault_det.h"
+#include "median_filter.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -391,6 +392,140 @@ void test_range_gate_skips_filter_during_fault(void)
     (void)remove("modbus_responses.csv");
 }
 
+void test_median_filter_not_primed_until_5_samples(void)
+{
+    median_filter_t mf;
+    uint16_t median = 0U;
+    bool primed;
+    uint8_t i;
+
+    median_filter_reset(&mf);
+    TEST_ASSERT_FALSE(median_filter_is_primed(&mf));
+
+    /* First 4 pushes: not primed, sentinel returned */
+    for (i = 0U; i < 4U; i++) {
+        primed = median_filter_push(&mf, 2100U, &median);
+        TEST_ASSERT_FALSE(primed);
+        TEST_ASSERT_EQUAL_HEX16(0x8000U, median);
+    }
+
+    /* 5th push: primed, correct median returned */
+    primed = median_filter_push(&mf, 2100U, &median);
+    TEST_ASSERT_TRUE(primed);
+    TEST_ASSERT_EQUAL_UINT16(2100U, median);
+    TEST_ASSERT_TRUE(median_filter_is_primed(&mf));
+}
+
+void test_median_filter_spike_rejection(void)
+{
+    /* Window: [2100, 2102, 9999, 2101, 2103]
+     * Sorted: [2100, 2101, 2102, 2103, 9999]
+     * Median: 2102 (spike at 9999 is removed) */
+    median_filter_t mf;
+    uint16_t median = 0U;
+
+    median_filter_reset(&mf);
+    (void)median_filter_push(&mf, 2100U, &median);
+    (void)median_filter_push(&mf, 2102U, &median);
+    (void)median_filter_push(&mf, 9999U, &median); /* spike */
+    (void)median_filter_push(&mf, 2101U, &median);
+    (void)median_filter_push(&mf, 2103U, &median);
+
+    TEST_ASSERT_TRUE(median_filter_is_primed(&mf));
+    TEST_ASSERT_EQUAL_UINT16(2102U, median);
+}
+
+void test_median_filter_two_spike_rejection(void)
+{
+    /* Window: [2100, 1U, 1U, 2101, 2102]
+     * Sorted: [1, 1, 2100, 2101, 2102]
+     * Median: 2100 (two spikes low, median is still the central mass) */
+    median_filter_t mf;
+    uint16_t median = 0U;
+
+    median_filter_reset(&mf);
+    (void)median_filter_push(&mf, 2100U, &median);
+    (void)median_filter_push(&mf, 6U,    &median); /* low spike */
+    (void)median_filter_push(&mf, 6U,    &median); /* low spike */
+    (void)median_filter_push(&mf, 2101U, &median);
+    (void)median_filter_push(&mf, 2102U, &median);
+
+    TEST_ASSERT_EQUAL_UINT16(2100U, median);
+}
+
+void test_median_filter_slides_correctly(void)
+{
+    /* After primed, the window slides: oldest element drops off.
+     * Window after 7 pushes of [100,200,300,400,500,600,700]:
+     * Last 5: [300,400,500,600,700] → sorted → median = 500 */
+    median_filter_t mf;
+    uint16_t median = 0U;
+
+    median_filter_reset(&mf);
+    (void)median_filter_push(&mf, 100U, &median);
+    (void)median_filter_push(&mf, 200U, &median);
+    (void)median_filter_push(&mf, 300U, &median);
+    (void)median_filter_push(&mf, 400U, &median);
+    (void)median_filter_push(&mf, 500U, &median); /* primes: median=300 */
+    TEST_ASSERT_EQUAL_UINT16(300U, median);
+
+    (void)median_filter_push(&mf, 600U, &median); /* window [200..600]: median=400 */
+    TEST_ASSERT_EQUAL_UINT16(400U, median);
+
+    (void)median_filter_push(&mf, 700U, &median); /* window [300..700]: median=500 */
+    TEST_ASSERT_EQUAL_UINT16(500U, median);
+}
+
+void test_median_filter_reset_on_fault_clear(void)
+{
+    /* Simulate fault clearing mid-stream: filter must reset, re-prime
+     * from scratch on the clearing sample. */
+    const char *adc_csv = "test_mf_reset.csv";
+    const char *req_csv = "test_mf_req.csv";
+    char *argv_fake[3];
+
+    /* t=1..4  : 2100 (4 samples, not primed yet)
+     * t=5     : 4095 → FAULT_OPEN (filter was not primed, now fault active)
+     * t=6..15 : 2100 × 10 → fault clears on t=15 (filter resets + 1st input)
+     * t=16..19: 2100 × 4  → still not primed (need 4 more after clearing sample)
+     * t=20    : 2100 → 5th after reset → primed */
+    write_text_file(adc_csv,
+        "t_s,adc_counts\n"
+        "1,2100\n2,2100\n3,2100\n4,2100\n"
+        "5,4095\n"
+        "6,2100\n7,2100\n8,2100\n9,2100\n10,2100\n"
+        "11,2100\n12,2100\n13,2100\n14,2100\n15,2100\n"
+        "16,2100\n17,2100\n18,2100\n19,2100\n20,2100\n");
+    write_text_file(req_csv, "t_s,frame_hex\n");
+
+    argv_fake[0] = "run_tests";
+    argv_fake[1] = (char *)adc_csv;
+    argv_fake[2] = (char *)req_csv;
+
+    app_init(&s_test_app);
+    TEST_ASSERT_TRUE(hal_platform_init(3, argv_fake));
+
+    while (!hal_platform_is_done()) {
+        hal_platform_step();
+        while (app_step_one_sample(&s_test_app)) {}
+    }
+    hal_platform_shutdown();
+
+    /* Filter should be primed at t=20 (t=15 reset + 15,16,17,18,19,20
+     * — wait: t=15 is the clearing sample (1st), then 16,17,18,19 (4 more),
+     * t=20 is the 5th => primed) */
+    TEST_ASSERT_TRUE(s_test_app.filter_primed);
+    TEST_ASSERT_EQUAL_UINT16(2100U, s_test_app.last_median);
+
+    /* Only 1 out-of-range sample triggered fault (t=5) */
+    TEST_ASSERT_EQUAL_UINT32(1U + 9U, s_test_app.fault_active_count); /* 1 OOR + 9 in-range before clear */
+
+    (void)remove(adc_csv);
+    (void)remove(req_csv);
+    (void)remove("events.csv");
+    (void)remove("modbus_responses.csv");
+}
+
 void run_rm_core_tests(void)
 {
     RUN_TEST(test_sample_ring_push_pop_and_wrap);
@@ -400,4 +535,9 @@ void run_rm_core_tests(void)
     RUN_TEST(test_fault_det_open_confirm_and_clear);
     RUN_TEST(test_fault_det_short_resets_clear_counter);
     RUN_TEST(test_range_gate_skips_filter_during_fault);
+    RUN_TEST(test_median_filter_not_primed_until_5_samples);
+    RUN_TEST(test_median_filter_spike_rejection);
+    RUN_TEST(test_median_filter_two_spike_rejection);
+    RUN_TEST(test_median_filter_slides_correctly);
+    RUN_TEST(test_median_filter_reset_on_fault_clear);
 }
