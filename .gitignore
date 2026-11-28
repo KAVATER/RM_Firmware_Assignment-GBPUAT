@@ -1,0 +1,13 @@
+# Build artifacts and compiled binaries
+build/
+rm_firmware
+run_tests
+*.o
+*.su
+*.elf
+*.bin
+*.hex
+*.map
+
+# Large vendor SDK (install/clone separately)
+third_party/STM32CubeF4/

@@ -1,0 +1,30 @@
+cmake_minimum_required(VERSION 3.13)
+
+project(rm_firmware C)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+add_compile_options(-Wall -Wextra -Werror)
+
+add_executable(rm_firmware
+    main.c
+    src/app_rm_core.c
+    src/sample_ring.c
+    hal/hal_wsl_mock.c
+)
+target_include_directories(rm_firmware PRIVATE inc)
+
+add_executable(run_tests
+    test/test_main.c
+    test/test_rm_core.c
+    test/unity/unity.c
+    src/app_rm_core.c
+    src/sample_ring.c
+    hal/hal_wsl_mock.c
+)
+target_include_directories(run_tests PRIVATE inc test/unity)
+
+enable_testing()
+add_test(NAME rm_core_tests COMMAND run_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
