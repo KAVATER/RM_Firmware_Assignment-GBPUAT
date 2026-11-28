@@ -7,6 +7,7 @@
 #include "hal_uart.h"
 #include "hal_time.h"
 #include "hal_gpio.h"
+#include "fault_det.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -257,10 +258,146 @@ void test_app_timestamp_reject_and_gap(void)
     (void)remove("modbus_responses.csv");
 }
 
+void test_fault_det_open_confirm_and_clear(void)
+{
+    fault_det_t fd;
+    bool just_cleared = false;
+    bool active;
+    uint8_t i;
+
+    fault_det_init(&fd);
+    TEST_ASSERT_FALSE(fault_det_is_active(&fd));
+
+    /* Single out-of-range high sample → FAULT_OPEN immediately */
+    active = fault_det_update(&fd, 4095U, &just_cleared);
+    TEST_ASSERT_TRUE(active);
+    TEST_ASSERT_FALSE(just_cleared);
+    TEST_ASSERT_EQUAL_INT(FAULT_OPEN, fault_det_active_type(&fd));
+
+    /* 9 consecutive in-range samples: fault still active */
+    for (i = 0U; i < 9U; i++) {
+        active = fault_det_update(&fd, 2100U, &just_cleared);
+        TEST_ASSERT_TRUE(active);
+        TEST_ASSERT_FALSE(just_cleared);
+    }
+
+    /* 10th consecutive in-range sample → fault clears */
+    active = fault_det_update(&fd, 2100U, &just_cleared);
+    TEST_ASSERT_FALSE(active);
+    TEST_ASSERT_TRUE(just_cleared);
+    TEST_ASSERT_EQUAL_INT(FAULT_NONE, fault_det_active_type(&fd));
+
+    /* Next in-range samples run clean (no fault) */
+    active = fault_det_update(&fd, 2100U, &just_cleared);
+    TEST_ASSERT_FALSE(active);
+    TEST_ASSERT_FALSE(just_cleared);
+}
+
+void test_fault_det_short_resets_clear_counter(void)
+{
+    fault_det_t fd;
+    bool just_cleared = false;
+    bool active;
+    uint8_t i;
+
+    fault_det_init(&fd);
+
+    /* Trigger a SHORT */
+    active = fault_det_update(&fd, 2U, &just_cleared);
+    TEST_ASSERT_TRUE(active);
+    TEST_ASSERT_EQUAL_INT(FAULT_SHORT, fault_det_active_type(&fd));
+
+    /* 5 in-range: not yet cleared */
+    for (i = 0U; i < 5U; i++) {
+        (void)fault_det_update(&fd, 2100U, &just_cleared);
+    }
+    TEST_ASSERT_TRUE(fault_det_is_active(&fd));
+
+    /* Another out-of-range resets the counter */
+    active = fault_det_update(&fd, 0U, &just_cleared);
+    TEST_ASSERT_TRUE(active);
+    TEST_ASSERT_FALSE(just_cleared);
+
+    /* Must now reach 10 more in-range before clearing */
+    for (i = 0U; i < 9U; i++) {
+        active = fault_det_update(&fd, 2100U, &just_cleared);
+        TEST_ASSERT_TRUE(active);
+    }
+    active = fault_det_update(&fd, 2100U, &just_cleared);
+    TEST_ASSERT_FALSE(active);
+    TEST_ASSERT_TRUE(just_cleared);
+}
+
+void test_range_gate_skips_filter_during_fault(void)
+{
+    const char *adc_csv = "test_rg_adc.csv";
+    const char *req_csv = "test_rg_req.csv";
+    char *argv_fake[3];
+    FILE *fp;
+    char buf[1024];
+    size_t n;
+
+    /* Sequence:
+     * t=1   2100  in-range  → processed (1st valid, no history)
+     * t=2   4095  OPEN      → fault onset logged
+     * t=3   4095  OPEN      → still fault
+     * t=4..13  2100 ×10    → clears on t=13 (10th consecutive in-range)
+     * t=14  2100  in-range  → processed normally after clear
+     */
+    write_text_file(adc_csv,
+        "t_s,adc_counts\n"
+        "1,2100\n"
+        "2,4095\n"
+        "3,4095\n"
+        "4,2100\n5,2100\n6,2100\n7,2100\n8,2100\n"
+        "9,2100\n10,2100\n11,2100\n12,2100\n13,2100\n"
+        "14,2100\n");
+    write_text_file(req_csv, "t_s,frame_hex\n");
+
+    argv_fake[0] = "run_tests";
+    argv_fake[1] = (char *)adc_csv;
+    argv_fake[2] = (char *)req_csv;
+
+    app_init(&s_test_app);
+    TEST_ASSERT_TRUE(hal_platform_init(3, argv_fake));
+
+    while (!hal_platform_is_done()) {
+        hal_platform_step();
+        while (app_step_one_sample(&s_test_app)) {
+        }
+    }
+    hal_platform_shutdown();
+
+    /* 2 out-of-range OPEN + 9 in-range during fault = 11 fault_active_count;
+     * t=1 (pre-fault), t=13 (clearing sample), t=14 are processed.
+     * processed_count = 1 (t=1) + 1 (t=13 clears) + 1 (t=14) = 3 */
+    TEST_ASSERT_EQUAL_UINT32(3U, s_test_app.processed_count);
+    /* 11 samples blocked by fault: t=2,3 (OOR) + t=4..12 (9 in-range during fault) */
+    TEST_ASSERT_EQUAL_UINT32(11U, s_test_app.fault_active_count);
+
+    fp = fopen("events.csv", "r");
+    TEST_ASSERT_NOT_NULL(fp);
+    n = fread(buf, 1U, sizeof(buf) - 1U, fp);
+    buf[n] = '\0';
+    fclose(fp);
+
+    /* Must contain fault onset and clear events */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "FAULT_OPEN"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "FAULT_CLEAR"));
+
+    (void)remove(adc_csv);
+    (void)remove(req_csv);
+    (void)remove("events.csv");
+    (void)remove("modbus_responses.csv");
+}
+
 void run_rm_core_tests(void)
 {
     RUN_TEST(test_sample_ring_push_pop_and_wrap);
     RUN_TEST(test_app_drain_samples_until_timestamp);
     RUN_TEST(test_hal_csv_replay_ordering_and_outputs);
     RUN_TEST(test_app_timestamp_reject_and_gap);
+    RUN_TEST(test_fault_det_open_confirm_and_clear);
+    RUN_TEST(test_fault_det_short_resets_clear_counter);
+    RUN_TEST(test_range_gate_skips_filter_during_fault);
 }

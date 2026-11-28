@@ -3,6 +3,9 @@
 #include "hal_uart.h"
 #include "hal_platform.h"
 
+/* ------------------------------------------------------------------ */
+/*  Integer-only helper: uint32 → decimal string (no sprintf/stdio)   */
+/* ------------------------------------------------------------------ */
 static void u32_to_str(uint32_t val, char *buf, size_t buf_size)
 {
     char tmp[12];
@@ -38,6 +41,10 @@ static void u32_to_str(uint32_t val, char *buf, size_t buf_size)
     buf[len] = '\0';
 }
 
+/* ------------------------------------------------------------------ */
+/*  Public API                                                         */
+/* ------------------------------------------------------------------ */
+
 void app_init(app_ctx_t *app)
 {
     if (app == NULL) {
@@ -45,10 +52,13 @@ void app_init(app_ctx_t *app)
     }
 
     sample_ring_init(&app->ring);
-    app->has_last_sample = false;
-    app->last_t_s = 0;
-    app->processed_count = 0U;
-    app->rejected_count = 0U;
+    fault_det_init(&app->fault_det);
+
+    app->has_last_sample  = false;
+    app->last_t_s         = 0;
+    app->processed_count  = 0U;
+    app->rejected_count   = 0U;
+    app->fault_active_count = 0U;
 }
 
 bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
@@ -56,14 +66,16 @@ bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
     if (app == NULL) {
         return false;
     }
-
     return sample_ring_push(&app->ring, t_s, raw_counts);
 }
 
 bool app_step_one_sample(app_ctx_t *app)
 {
-    adc_sample_t s;
-    char val_buf[16];
+    adc_sample_t  s;
+    char          val_buf[16];
+    bool          fault_active;
+    bool          just_cleared = false;
+    fault_type_t  prev_fault;
 
     if (app == NULL) {
         return false;
@@ -73,12 +85,13 @@ bool app_step_one_sample(app_ctx_t *app)
         return false;
     }
 
+    /* -------- Stage 1: Timestamp check -------------------------------- */
     if (app->has_last_sample) {
         if (s.t_s <= app->last_t_s) {
             u32_to_str((uint32_t)s.adc_counts, val_buf, sizeof(val_buf));
             hal_log_event(s.t_s, "SAMPLE_REJECTED", "", "", val_buf);
             app->rejected_count++;
-            return true;
+            return true;   /* consumed, do NOT update last_t_s */
         }
 
         if ((s.t_s - app->last_t_s) > 1) {
@@ -89,7 +102,32 @@ bool app_step_one_sample(app_ctx_t *app)
     }
 
     app->has_last_sample = true;
-    app->last_t_s = s.t_s;
+    app->last_t_s        = s.t_s;
+
+    /* -------- Stage 2: Range gate + fault detector -------------------- */
+    prev_fault   = fault_det_active_type(&app->fault_det);
+    fault_active = fault_det_update(&app->fault_det, s.adc_counts, &just_cleared);
+
+    /* Log fault ONSET (transition to a new fault type) */
+    if (fault_active) {
+        fault_type_t cur = fault_det_active_type(&app->fault_det);
+        if (prev_fault == FAULT_NONE) {
+            /* Fault just started — log onset */
+            hal_log_event(s.t_s, fault_det_type_str(cur), "HEALTHY",
+                          fault_det_type_str(cur), "");
+        }
+        app->fault_active_count++;
+        return true;   /* sample consumed; does NOT enter median filter */
+    }
+
+    /* Log fault CLEAR */
+    if (just_cleared) {
+        hal_log_event(s.t_s, "FAULT_CLEAR",
+                      fault_det_type_str(prev_fault), "HEALTHY", "");
+    }
+
+    /* -------- Stage 3+: Signal path (median, PT100, smooth) ----------- */
+    /* TODO: implemented in later steps */
     app->processed_count++;
     return true;
 }
@@ -113,7 +151,7 @@ void app_drain_samples_until(app_ctx_t *app, int32_t max_t_s)
 
 void app_poll_modbus(app_ctx_t *app, int32_t now_t_s)
 {
-    uint8_t byte = 0U;
+    uint8_t  byte = 0U;
     uint16_t rx_count = 0U;
 
     if (app == NULL) {

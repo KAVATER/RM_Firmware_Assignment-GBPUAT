@@ -14,6 +14,7 @@ HOST_FW_SOURCES = \
 	main.c \
 	src/app_rm_core.c \
 	src/sample_ring.c \
+	src/fault_det.c \
 	hal/hal_wsl_mock.c
 
 HOST_TEST_SOURCES = \
@@ -22,6 +23,7 @@ HOST_TEST_SOURCES = \
 	test/unity/unity.c \
 	src/app_rm_core.c \
 	src/sample_ring.c \
+	src/fault_det.c \
 	hal/hal_wsl_mock.c
 
 # ARM GCC Toolchain (STM32CubeF4 NUCLEO-F401RE)
@@ -60,6 +62,7 @@ STM32_APP_SOURCES = \
 	main.c \
 	src/app_rm_core.c \
 	src/sample_ring.c \
+	src/fault_det.c \
 	hal/hal_stm32.c
 
 STM32_CUBE_SOURCES = \

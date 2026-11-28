@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "sample_ring.h"
+#include "fault_det.h"
 
 typedef struct {
     sample_ring_t ring;
@@ -12,9 +13,10 @@ typedef struct {
     int32_t       last_t_s;
     uint32_t      processed_count;
     uint32_t      rejected_count;
+    fault_det_t   fault_det;         /* open/short/stuck detector           */
+    uint32_t      fault_active_count; /* samples skipped while fault active */
     /* Forward declarations / state structs for your core modules:
      * signal_path_t  sig;
-     * fault_det_t    faults;
      * alarm_sm_t     alarm;
      * modbus_ctx_t   modbus;
      */

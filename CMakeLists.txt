@@ -12,6 +12,7 @@ add_executable(rm_firmware
     main.c
     src/app_rm_core.c
     src/sample_ring.c
+    src/fault_det.c
     hal/hal_wsl_mock.c
 )
 target_include_directories(rm_firmware PRIVATE inc)
@@ -22,6 +23,7 @@ add_executable(run_tests
     test/unity/unity.c
     src/app_rm_core.c
     src/sample_ring.c
+    src/fault_det.c
     hal/hal_wsl_mock.c
 )
 target_include_directories(run_tests PRIVATE inc test/unity)
