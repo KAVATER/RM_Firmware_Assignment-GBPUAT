@@ -45,4 +45,3 @@ int main(int argc, char **argv)
     hal_platform_shutdown();
     return 0;
 }
-//sadjfalsdjf
