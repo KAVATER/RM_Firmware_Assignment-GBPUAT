@@ -578,6 +578,93 @@ void test_app_pt100_conversion_waits_for_median(void)
                             app.last_temperature_centi_c);
 }
 
+void test_app_iir_smoothing_and_fault_recovery(void)
+{
+    static const uint16_t first_window[MEDIAN_WIN] = {
+        1024U, 1100U, 1200U, 1300U, 1400U
+    };
+    app_ctx_t app;
+    int32_t temperature;
+    int32_t expected;
+    int32_t previous;
+    int32_t t_s = 1;
+    uint8_t i;
+
+    app_init(&app);
+    TEST_ASSERT_EQUAL_UINT16(APP_IR0_UNPRIMED, app.last_ir0);
+
+    for (i = 0U; i < MEDIAN_WIN - 1U; i++) {
+        TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, first_window[i]));
+        TEST_ASSERT_TRUE(app_step_one_sample(&app));
+        TEST_ASSERT_FALSE(app.iir_primed);
+        TEST_ASSERT_EQUAL_INT32(APP_TEMPERATURE_INVALID,
+                                app.last_smoothed_temperature_centi_c);
+        TEST_ASSERT_EQUAL_UINT16(APP_IR0_UNPRIMED, app.last_ir0);
+    }
+
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, first_window[4]));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_TRUE(app.filter_primed);
+    TEST_ASSERT_TRUE(app.iir_primed);
+    TEST_ASSERT_EQUAL_UINT16(1200U, app.last_median);
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1200U, &temperature));
+    TEST_ASSERT_EQUAL_INT32(temperature,
+                            app.last_smoothed_temperature_centi_c);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)temperature, app.last_ir0);
+
+    previous = app.last_smoothed_temperature_centi_c;
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1300U, &temperature));
+    expected = previous + (temperature - previous) / 8;
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 2000U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_EQUAL_UINT16(1300U, app.last_median);
+    TEST_ASSERT_EQUAL_INT32(expected,
+                            app.last_smoothed_temperature_centi_c);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)expected, app.last_ir0);
+
+    previous = app.last_smoothed_temperature_centi_c;
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1400U, &temperature));
+    expected = previous + (temperature - previous) / 8;
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 2100U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_EQUAL_UINT16(1400U, app.last_median);
+    TEST_ASSERT_EQUAL_INT32(expected,
+                            app.last_smoothed_temperature_centi_c);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)expected, app.last_ir0);
+
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 4095U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_FALSE(app.iir_primed);
+    TEST_ASSERT_EQUAL_UINT16(APP_IR0_UNPRIMED, app.last_ir0);
+
+    for (i = 0U; i < FAULT_CLEAR_CONSEC - 1U; i++) {
+        TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 1024U));
+        TEST_ASSERT_TRUE(app_step_one_sample(&app));
+        TEST_ASSERT_EQUAL_UINT16(APP_IR0_UNPRIMED, app.last_ir0);
+    }
+
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 1024U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_FALSE(app.filter_primed);
+    TEST_ASSERT_FALSE(app.iir_primed);
+    TEST_ASSERT_EQUAL_UINT16(APP_IR0_UNPRIMED, app.last_ir0);
+
+    for (i = 0U; i < MEDIAN_WIN - 2U; i++) {
+        TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 1024U));
+        TEST_ASSERT_TRUE(app_step_one_sample(&app));
+        TEST_ASSERT_FALSE(app.iir_primed);
+        TEST_ASSERT_EQUAL_UINT16(APP_IR0_UNPRIMED, app.last_ir0);
+    }
+
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 1024U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_TRUE(app.iir_primed);
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1024U, &temperature));
+    TEST_ASSERT_EQUAL_INT32(temperature,
+                            app.last_smoothed_temperature_centi_c);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)temperature, app.last_ir0);
+}
+
 void run_rm_core_tests(void)
 {
     RUN_TEST(test_sample_ring_push_pop_and_wrap);
@@ -594,4 +681,5 @@ void run_rm_core_tests(void)
     RUN_TEST(test_median_filter_reset_on_fault_clear);
     RUN_TEST(test_pt100_counts_to_centi_c);
     RUN_TEST(test_app_pt100_conversion_waits_for_median);
+    RUN_TEST(test_app_iir_smoothing_and_fault_recovery);
 }

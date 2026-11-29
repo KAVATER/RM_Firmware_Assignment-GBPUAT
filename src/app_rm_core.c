@@ -41,6 +41,13 @@ static void u32_to_str(uint32_t val, char *buf, size_t buf_size)
     buf[len] = '\0';
 }
 
+static void reset_iir_filter(app_ctx_t *app)
+{
+    app->iir_primed = false;
+    app->last_smoothed_temperature_centi_c = APP_TEMPERATURE_INVALID;
+    app->last_ir0 = APP_IR0_UNPRIMED;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Public API                                                         */
 /* ------------------------------------------------------------------ */
@@ -63,6 +70,7 @@ void app_init(app_ctx_t *app)
     app->filter_primed     = false;
     app->last_median       = 0x8000U;
     app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
+    reset_iir_filter(app);
 }
 
 bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
@@ -121,6 +129,7 @@ bool app_step_one_sample(app_ctx_t *app)
                           "HEALTHY", fault_det_type_str(cur), "");
         }
         app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
+        reset_iir_filter(app);
         app->fault_active_count++;
         return true;   /* does NOT enter filter */
     }
@@ -133,6 +142,7 @@ bool app_step_one_sample(app_ctx_t *app)
         app->filter_primed = false;
         app->last_median   = 0x8000U;
         app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
+        reset_iir_filter(app);
     }
 
     /* -------- Stage 3: Median-of-5 spike filter ----------------------- */
@@ -145,9 +155,25 @@ bool app_step_one_sample(app_ctx_t *app)
     if (app->filter_primed) {
         if (!pt100_counts_to_centi_c(median, &app->last_temperature_centi_c)) {
             app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
+            reset_iir_filter(app);
             u32_to_str((uint32_t)median, val_buf, sizeof(val_buf));
             hal_log_event(s.t_s, "PT100_CONVERSION_ERROR", "", "", val_buf);
+        } else if (!app->iir_primed) {
+            app->last_smoothed_temperature_centi_c =
+                app->last_temperature_centi_c;
+            app->iir_primed = true;
+        } else {
+            const int32_t difference = app->last_temperature_centi_c -
+                app->last_smoothed_temperature_centi_c;
+            app->last_smoothed_temperature_centi_c += difference / 8;
         }
+    } else {
+        reset_iir_filter(app);
+    }
+
+    if (app->iir_primed) {
+        app->last_ir0 =
+            (uint16_t)(int16_t)app->last_smoothed_temperature_centi_c;
     }
 
     app->processed_count++;

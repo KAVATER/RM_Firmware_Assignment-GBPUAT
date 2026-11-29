@@ -10,6 +10,7 @@
 #include "pt100.h"
 
 #define APP_TEMPERATURE_INVALID INT32_MIN
+#define APP_IR0_UNPRIMED        0x8000U
 
 typedef struct {
     sample_ring_t  ring;
@@ -23,6 +24,9 @@ typedef struct {
     bool           filter_primed;      /* true once 5 in-range samples loaded */
     uint16_t       last_median;        /* last valid median (or 0x8000)       */
     int32_t        last_temperature_centi_c; /* 0.01 C, or APP_TEMPERATURE_INVALID */
+    bool           iir_primed;         /* true once the smoothed value is initialized */
+    int32_t        last_smoothed_temperature_centi_c; /* IIR y, or invalid sentinel */
+    uint16_t       last_ir0;           /* signed centidegrees or APP_IR0_UNPRIMED */
     /* Forward declarations / state structs for your core modules:
      * alarm_sm_t     alarm;
      * modbus_ctx_t   modbus;
