@@ -12,9 +12,9 @@ This repository was developed by **Kush** with AI coding-assistant support (Anti
 
 - **AI-assisted:**
   - HAL CSV replay mock (`hal/hal_wsl_mock.c`) and STM32 HAL GPIO/UART/ADC scaffolding (`hal/hal_stm32.c`).
-  - Stages 1–3, 6, and 7 modules (`sample_ring`, `fault_det` including 3-sample `OPEN`/`SHORT` and 300-sample `STUCK`, `median_filter`, `alarm_sm`, and `modbus_ctx`) plus Unity unit test suites (`test/test_rm_core.c`).
+  - Stages 1–3, 6, and 7 modules (`sample_ring`, `fault_det` including 3-sample `OPEN`/`SHORT` and 300-sample `STUCK`, `median_filter`, `alarm_sm`, `modbus_ctx` including Page 3 register map/bounds alignment, and `app_get_60s_minmax()` 60 s history) plus Unity unit test suites (`test/test_rm_core.c`).
   - Stretch deliverables in `stretch/` (`S1` partial-discharge processor and `S5` 1.5M-frame ASan+UBSan Modbus fuzzer).
-  - Documentation (`README.md`, `design_note.tex`, `stretch/README.md`, and this note).
+  - Documentation (`README.md`, `design_note.tex`, `stretch/README.md`, per-task stretch `README.md` files, and this note); `design_note.pdf` was compiled from `design_note.tex` by the author.
 
 ## Independent Verification Performed
 

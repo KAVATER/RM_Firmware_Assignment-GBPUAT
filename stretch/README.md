@@ -4,8 +4,8 @@ Optional stretch deliverables are organized here separately from the core 7-stag
 
 ## Contents
 
-- **`S1_partial_discharge/`** — Partial-discharge channel processor (`pd_proc.h`, `pd_proc.c`, `pd_cli.c`) and outputs (`pd_features.csv`, `pd_histogram.csv`)
-- **`S5_modbus_fuzz/`** — Standalone Modbus RTU fuzzer (`fuzz_modbus.c`) compiled with AddressSanitizer and UndefinedBehaviorSanitizer
+- **`S1_partial_discharge/`** — Partial-discharge channel processor (`pd_proc.h`, `pd_proc.c`, `pd_cli.c`), outputs (`pd_features.csv`, `pd_histogram.csv`), and [its own README](S1_partial_discharge/README.md)
+- **`S5_modbus_fuzz/`** — Standalone Modbus RTU fuzzer (`fuzz_modbus.c`) compiled with AddressSanitizer and UndefinedBehaviorSanitizer, plus [its own README](S5_modbus_fuzz/README.md)
 
 ---
 
@@ -23,7 +23,7 @@ Runs `./pd_analyzer` across the 100 power cycles (`25,600` samples @ `12,800` S/
 Unit tests covering baseline selection (`sorted[127]`), `> baseline + 150` pulse runs, first-maximum tie-breaking, and integer-floor `mean_amp` run automatically inside `make test`.
 
 ### Pattern & Non-Discharge Analysis
-Across the 100 cycles (`280` total detected pulses), the phase histogram shows two nearly symmetric PRPD clusters in the positive rising quadrant (`22.5°–90°`, bins 1–3 peaking in bin 2 with `69` pulses) and negative rising quadrant (`202.5°–270°`, bins 9–11 peaking in bin 10 with `74` pulses), characteristic of **internal void/cavity partial discharge** in solid insulation where ionization ignites on the rising voltage slope of both AC half-cycles. In contrast, the `21` pulses in **bin 6 (`135.0°`, cycle 19 and consecutively across cycles 60–79)** are **not discharge at all**: all 21 peak on the exact same sample index `96` (`0` phase jitter) with nearly constant amplitude (`400–526` counts), indicating **synchronous external switching / gate-trigger interference** rather than stochastic PD; similarly, the `6` isolated single-cycle impulses in bins 4, 5, 7, 8, 12, and 13 reflect non-repeating external EMI spikes.
+Across the 100 cycles (`280` total detected pulses), the phase histogram shows two nearly symmetric PRPD clusters in the positive rising quadrant (`22.5°–90°`, bins 1–3 peaking in bin 2 with `69` pulses) and negative rising quadrant (`202.5°–270°`, bins 9–11 peaking in bin 10 with `74` pulses), characteristic of **internal void/cavity partial discharge** in solid insulation where ionization ignites on the rising voltage slope of both AC half-cycles. In contrast, the `21` pulses in **bin 6 (`135.0°`, cycle 19 and consecutively across cycles 60–79)** are **not discharge at all**: all 21 peak on the exact same sample index `96` (`0` phase jitter) with nearly constant amplitude (`400–526` counts), indicating **synchronous external switching / gate-trigger interference** rather than stochastic PD; similarly, the `8` isolated single-cycle impulses across bins 4, 5, 7, 8, 12, and 13 reflect non-repeating external EMI spikes.
 
 ---
 
