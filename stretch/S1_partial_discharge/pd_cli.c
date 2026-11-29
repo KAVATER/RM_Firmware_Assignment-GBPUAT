@@ -30,8 +30,8 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    ff = fopen("pd_features.csv", "w");
-    fh = fopen("pd_histogram.csv", "w");
+    ff = fopen("stretch/S1_partial_discharge/pd_features.csv", "w");
+    fh = fopen("stretch/S1_partial_discharge/pd_histogram.csv", "w");
     if (ff == NULL || fh == NULL) {
         if (ff != NULL) { fclose(ff); }
         if (fh != NULL) { fclose(fh); }
@@ -89,7 +89,7 @@ int main(int argc, char **argv)
     fclose(ff);
     fclose(fh);
 
-    printf("PD PASS: %u cycles | %lu pulses -> pd_features.csv, pd_histogram.csv\n",
+    printf("PD PASS: %u cycles | %lu pulses -> stretch/S1_partial_discharge/{pd_features.csv,pd_histogram.csv}\n",
            (unsigned)cycle_idx, (unsigned long)total_pulses);
     return 0;
 }

@@ -33,7 +33,7 @@ HOST_TEST_SOURCES = \
 	src/pt100.c \
 	src/alarm_sm.c \
 	src/modbus_ctx.c \
-	src/pd_proc.c \
+	stretch/S1_partial_discharge/pd_proc.c \
 	hal/hal_wsl_mock.c
 
 # ARM GCC Toolchain (STM32CubeF4 NUCLEO-F401RE)
@@ -105,10 +105,10 @@ $(TARGET): $(HOST_FW_SOURCES)
 	$(HOST_CC) $(HOST_CFLAGS) $(HOST_FW_SOURCES) -o $@
 
 $(TEST_TARGET): $(HOST_TEST_SOURCES)
-	$(HOST_CC) $(HOST_CFLAGS) -Itest/unity $(HOST_TEST_SOURCES) -o $@
+	$(HOST_CC) $(HOST_CFLAGS) -Itest/unity -Istretch/S1_partial_discharge $(HOST_TEST_SOURCES) -o $@
 
-$(PD_TARGET): tools/pd_cli.c src/pd_proc.c
-	$(HOST_CC) $(HOST_CFLAGS) tools/pd_cli.c src/pd_proc.c -o $@
+$(PD_TARGET): stretch/S1_partial_discharge/pd_cli.c stretch/S1_partial_discharge/pd_proc.c
+	$(HOST_CC) $(HOST_CFLAGS) -Istretch/S1_partial_discharge stretch/S1_partial_discharge/pd_cli.c stretch/S1_partial_discharge/pd_proc.c -o $@
 
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
@@ -119,7 +119,7 @@ pd: $(PD_TARGET)
 fuzz:
 	mkdir -p $(BUILD_DIR)
 	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iinc \
-		test/fuzz_modbus.c src/app_rm_core.c src/sample_ring.c src/fault_det.c src/median_filter.c \
+		stretch/S5_modbus_fuzz/fuzz_modbus.c src/app_rm_core.c src/sample_ring.c src/fault_det.c src/median_filter.c \
 		src/pt100.c src/alarm_sm.c src/modbus_ctx.c hal/hal_wsl_mock.c -o $(BUILD_DIR)/fuzz_modbus
 	./$(BUILD_DIR)/fuzz_modbus
 

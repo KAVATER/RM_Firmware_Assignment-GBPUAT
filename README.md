@@ -93,7 +93,7 @@ You can also pass custom CSV paths:
 make pd
 ```
 
-Processes [data/pd_capture.csv](data/pd_capture.csv) (100 cycles × 256 samples at 12,800 S/s) and generates `pd_features.csv` (`cycle,baseline,pulse_count,max_amp,mean_amp`) and `pd_histogram.csv` (`bin,pulses` for 16 × 22.5° phase bins).
+Processes [data/pd_capture.csv](data/pd_capture.csv) (100 cycles × 256 samples at 12,800 S/s) and generates [stretch/S1_partial_discharge/pd_features.csv](stretch/S1_partial_discharge/pd_features.csv) and [stretch/S1_partial_discharge/pd_histogram.csv](stretch/S1_partial_discharge/pd_histogram.csv). See [stretch/README.md](stretch/README.md) for the full S1 analysis.
 
 **Pattern & Interference Summary:** Across the 100 power cycles, the phase histogram shows two nearly symmetric phase-resolved partial discharge (PRPD) clusters concentrated in the positive rising quadrant (`22.5°–90°`, bins 1–3 peaking in bin 2 with 69 pulses) and the negative rising quadrant (`202.5°–270°`, bins 9–11 peaking in bin 10 with 74 pulses), which is characteristic of internal void/cavity discharge in solid insulation where ionization occurs on the rising voltage slope of both half-cycles. In contrast, the 21 pulses in bin 6 (`135.0°`, occurring in cycle 19 and consecutively across cycles 60–79) are **not discharge at all**: every one lands on exact sample index `96` (`0` phase jitter) with nearly uniform amplitude (`400–526` counts), indicating synchronous external switching / gate-trigger interference rather than stochastic PD; similarly, the 6 isolated single-cycle impulses scattered in bins 4, 5, 7, 8, 12, and 13 reflect non-repeating external EMI spikes.
 
@@ -106,7 +106,7 @@ make fuzz
 ```
 *(Or with `clang`: `make HOST_CC=clang fuzz`)*
 
-Compiles `test/fuzz_modbus.c` with `-fsanitize=address,undefined` and runs **1,500,000** frames (random noise, valid-CRC mutated frames, boundary `FC03`/`FC04`/`FC06`/`FC16` requests, and guard canaries) against `modbus_process_frame()`.
+Compiles `stretch/S5_modbus_fuzz/fuzz_modbus.c` with `-fsanitize=address,undefined` and runs **1,500,000** frames (random noise, valid-CRC mutated frames, boundary `FC03`/`FC04`/`FC06`/`FC16` requests, and guard canaries) against `modbus_process_frame()`.
 
 ---
 
@@ -151,10 +151,13 @@ Produces `build/rm_firmware.elf`, `build/rm_firmware.bin`, `build/rm_firmware.he
 ├── main.c                  # Platform-independent super-loop & 1 Hz ISR hook
 ├── Makefile                # Host (gcc/clang), unit test, ASan/UBSan fuzz, STM32 targets
 ├── CMakeLists.txt          # CMake host build & CTest configuration
-├── inc/                    # Application & HAL interfaces
+├── AI_NOTE.md              # AI usage disclosure and independent verification summary
+├── design_note.tex         # Architecture, concurrency, memory, and 48 MHz CPU design note
+├── inc/                    # Core application & HAL interfaces
 ├── src/                    # Core C99 firmware modules (zero float / malloc / stdio)
 ├── hal/                    # hal_wsl_mock.c (CSV replay) & hal_stm32.c (STM32CubeF4)
-├── test/                   # Unity unit tests (test_rm_core.c) & Modbus fuzzer (fuzz_modbus.c)
+├── test/                   # Unity unit tests (test_rm_core.c)
+├── stretch/                # Stretch tasks (S1 partial discharge & S5 ASan/UBSan fuzzer) + README
 ├── data/                   # Starter input datasets (temp_adc.csv, modbus_requests.csv, etc.)
 ├── events.csv              # Generated event log from ./rm_firmware replay
 └── modbus_responses.csv    # Generated Modbus response log from ./rm_firmware replay

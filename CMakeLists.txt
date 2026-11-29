@@ -32,16 +32,16 @@ add_executable(run_tests
     src/pt100.c
     src/alarm_sm.c
     src/modbus_ctx.c
-    src/pd_proc.c
+    stretch/S1_partial_discharge/pd_proc.c
     hal/hal_wsl_mock.c
 )
-target_include_directories(run_tests PRIVATE inc test/unity)
+target_include_directories(run_tests PRIVATE inc test/unity stretch/S1_partial_discharge)
 
 add_executable(pd_analyzer
-    tools/pd_cli.c
-    src/pd_proc.c
+    stretch/S1_partial_discharge/pd_cli.c
+    stretch/S1_partial_discharge/pd_proc.c
 )
-target_include_directories(pd_analyzer PRIVATE inc)
+target_include_directories(pd_analyzer PRIVATE inc stretch/S1_partial_discharge)
 
 enable_testing()
 add_test(NAME rm_core_tests COMMAND run_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
