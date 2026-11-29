@@ -200,12 +200,15 @@ bool app_step_one_sample(app_ctx_t *app)
 
     if (fault_active) {
         fault_type_t cur = fault_det_active_type(&app->fault_det);
-        if (prev_fault == FAULT_NONE) {
-            /* Fault just started — log onset */
+        if (cur != prev_fault) {
+            /* Fault just declared (or changed fault type) — log it */
+            const char *from_str = (prev_fault == FAULT_NONE)
+                                   ? "HEALTHY"
+                                   : fault_det_type_str(prev_fault);
             hal_log_event(s.t_s, fault_det_type_str(cur),
-                          "HEALTHY", fault_det_type_str(cur), "");
+                          from_str, fault_det_type_str(cur), "");
         }
-        /* Alarm SM: immediate transition to SENSOR_FAULT */
+        /* Alarm SM: immediate transition to SENSOR_FAULT if not already there */
         {
             alarm_state_t prev_alarm = alarm_sm_state(&app->alarm);
             if (alarm_sm_update(&app->alarm, 0, true, false)) {
@@ -219,6 +222,12 @@ bool app_step_one_sample(app_ctx_t *app)
         reset_iir_filter(app);
         app->fault_active_count++;
         return true;   /* does NOT enter filter */
+    }
+
+    if (!fault_det_in_range(s.adc_counts)) {
+        /* 1st or 2nd out-of-range sample before 3-sample confirmation:
+         * does NOT enter median filter, does NOT declare a fault yet. */
+        return true;
     }
 
     /* Log fault CLEAR and reset the median window */

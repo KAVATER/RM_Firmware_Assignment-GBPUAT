@@ -11,7 +11,7 @@ C99 embedded firmware for a PT100 RTD temperature monitor with a Modbus RTU slav
                               │
                               ▼
   Stage 1: Timestamp Check      (reject t <= last_t, log DATA_GAP on jumps)
-  Stage 2: Range Gate & Faults  (6 <= counts <= 4089; immediate OPEN/SHORT, 10 good to clear)
+  Stage 2: Range Gate & Faults  (6 <= counts <= 4089; 3x OPEN/SHORT, 300x STUCK; 10 good to clear)
   Stage 3: Median-of-5 Filter   (rejects 1–2 sample electrical noise spikes)
   Stage 4: PT100 LUT Conversion (IEC 60751 integer LUT, 0.01 °C resolution)
   Stage 5: IIR Smoother         (y = y + (x - y) / 8; IR0 rounded to 0.1 °C)
@@ -63,7 +63,7 @@ make test
 ```
 *(Or with `clang`: `make HOST_CC=clang test`)*
 
-Runs all **31 Unity tests** covering the ring buffer (empty, full, wrap-around), timestamp validation, fault detection/recovery, median-of-5 spike rejection, PT100 conversion at known points, IIR smoothing, every alarm state transition (exact sample verification), CRC-16 test vectors, and every Modbus exception path (`0x01`, `0x02`, `0x03`).
+Runs all **33 Unity tests** covering the ring buffer (empty, full, wrap-around), timestamp validation, sensor fault detection/recovery (`OPEN`/`SHORT` 3-sample confirm, `STUCK` 300-sample confirm + changed-value clear), median-of-5 spike rejection, PT100 conversion at known points, IIR smoothing, every alarm state transition (exact sample verification), CRC-16 test vectors, and every Modbus exception path (`0x01`, `0x02`, `0x03`).
 
 ---
 
@@ -116,7 +116,7 @@ Produces `build/rm_firmware.elf`, `build/rm_firmware.bin`, `build/rm_firmware.he
 | `IR1` | Median-filtered temperature | `int16_t` in `0.1 °C` (`0x8000` if unprimed/faulted) |
 | `IR2` | Median ADC counts | `uint16_t` (`0x8000` if unprimed/faulted) |
 | `IR3` | Alarm state | `0=NORMAL`, `1=WARNING`, `2=ALARM`, `3=SENSOR_FAULT` |
-| `IR4` | Active sensor fault | `0=NONE`, `1=FAULT_OPEN`, `2=FAULT_SHORT` |
+| `IR4` | Active sensor fault | `0=NONE`, `1=FAULT_OPEN`, `2=FAULT_SHORT`, `3=FAULT_STUCK` |
 | `IR5` | Processed sample count | `uint16_t` (low 16 bits) |
 | `IR6` | Rejected sample count | `uint16_t` (low 16 bits) |
 | `IR7` | Fault-blocked sample count | `uint16_t` (low 16 bits) |

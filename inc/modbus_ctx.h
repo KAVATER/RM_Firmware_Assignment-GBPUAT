@@ -20,7 +20,7 @@
  *   IR1 : Median temperature    (int16_t, 0.1 °C, or 0x8000 unprimed/fault)
  *   IR2 : Median ADC counts     (uint16_t, counts, or 0x8000 unprimed/fault)
  *   IR3 : Alarm state           (0=NORMAL, 1=WARNING, 2=ALARM, 3=SENSOR_FAULT)
- *   IR4 : Active sensor fault   (0=NONE, 1=OPEN, 2=SHORT)
+ *   IR4 : Active sensor fault   (0=NONE, 1=OPEN, 2=SHORT, 3=STUCK)
  *   IR5 : Processed sample count (low 16 bits)
  *   IR6 : Rejected sample count  (low 16 bits)
  *   IR7 : Fault-blocked count    (low 16 bits)

@@ -279,7 +279,20 @@ void test_fault_det_open_confirm_and_clear(void)
     fault_det_init(&fd);
     TEST_ASSERT_FALSE(fault_det_is_active(&fd));
 
-    /* Single out-of-range high sample → FAULT_OPEN immediately */
+    /* 1st and 2nd out-of-range high samples → NOT confirmed yet */
+    active = fault_det_update(&fd, 4095U, &just_cleared);
+    TEST_ASSERT_FALSE(active);
+    TEST_ASSERT_FALSE(just_cleared);
+    active = fault_det_update(&fd, 4090U, &just_cleared);
+    TEST_ASSERT_FALSE(active);
+
+    /* An in-range sample resets the streak */
+    active = fault_det_update(&fd, 2100U, &just_cleared);
+    TEST_ASSERT_FALSE(active);
+
+    /* Now 3 consecutive >= 4090 → FAULT_OPEN confirms on 3rd */
+    TEST_ASSERT_FALSE(fault_det_update(&fd, 4095U, &just_cleared));
+    TEST_ASSERT_FALSE(fault_det_update(&fd, 4095U, &just_cleared));
     active = fault_det_update(&fd, 4095U, &just_cleared);
     TEST_ASSERT_TRUE(active);
     TEST_ASSERT_FALSE(just_cleared);
@@ -313,8 +326,10 @@ void test_fault_det_short_resets_clear_counter(void)
 
     fault_det_init(&fd);
 
-    /* Trigger a SHORT */
-    active = fault_det_update(&fd, 2U, &just_cleared);
+    /* Trigger a SHORT: 3 consecutive <= 5 */
+    TEST_ASSERT_FALSE(fault_det_update(&fd, 2U, &just_cleared));
+    TEST_ASSERT_FALSE(fault_det_update(&fd, 5U, &just_cleared));
+    active = fault_det_update(&fd, 0U, &just_cleared);
     TEST_ASSERT_TRUE(active);
     TEST_ASSERT_EQUAL_INT(FAULT_SHORT, fault_det_active_type(&fd));
 
@@ -339,6 +354,73 @@ void test_fault_det_short_resets_clear_counter(void)
     TEST_ASSERT_TRUE(just_cleared);
 }
 
+void test_fault_det_stuck_confirm_and_clear(void)
+{
+    fault_det_t fd;
+    bool just_cleared = false;
+    bool active;
+    uint16_t i;
+
+    fault_det_init(&fd);
+
+    /* 299 consecutive identical in-range samples → NOT stuck yet */
+    for (i = 0U; i < FAULT_STUCK_CONSEC - 1U; i++) {
+        active = fault_det_update(&fd, 2215U, &just_cleared);
+        TEST_ASSERT_FALSE(active);
+        TEST_ASSERT_FALSE(just_cleared);
+    }
+
+    /* 300th identical sample → FAULT_STUCK confirms */
+    active = fault_det_update(&fd, 2215U, &just_cleared);
+    TEST_ASSERT_TRUE(active);
+    TEST_ASSERT_FALSE(just_cleared);
+    TEST_ASSERT_EQUAL_INT(FAULT_STUCK, fault_det_active_type(&fd));
+
+    /* Repeating stuck value never starts clear counter */
+    for (i = 0U; i < 15U; i++) {
+        active = fault_det_update(&fd, 2215U, &just_cleared);
+        TEST_ASSERT_TRUE(active);
+        TEST_ASSERT_FALSE(just_cleared);
+    }
+
+    /* Counting starts at the first changed value; 9 more (total 10) clears it */
+    for (i = 0U; i < FAULT_CLEAR_CONSEC - 1U; i++) {
+        active = fault_det_update(&fd, (uint16_t)(2200U + i), &just_cleared);
+        TEST_ASSERT_TRUE(active);
+        TEST_ASSERT_FALSE(just_cleared);
+    }
+    active = fault_det_update(&fd, 2210U, &just_cleared);
+    TEST_ASSERT_FALSE(active);
+    TEST_ASSERT_TRUE(just_cleared);
+    TEST_ASSERT_EQUAL_INT(FAULT_NONE, fault_det_active_type(&fd));
+}
+
+void test_fault_det_oor_breaks_stuck_run(void)
+{
+    fault_det_t fd;
+    bool just_cleared = false;
+    uint16_t i;
+
+    fault_det_init(&fd);
+
+    /* 299 identical samples */
+    for (i = 0U; i < FAULT_STUCK_CONSEC - 1U; i++) {
+        TEST_ASSERT_FALSE(fault_det_update(&fd, 2215U, &just_cleared));
+    }
+
+    /* 1 out-of-range sample breaks the stuck run (not enough for OPEN either) */
+    TEST_ASSERT_FALSE(fault_det_update(&fd, 4095U, &just_cleared));
+    TEST_ASSERT_EQUAL_INT(FAULT_NONE, fault_det_active_type(&fd));
+
+    /* Next 299 identical samples should NOT declare FAULT_STUCK */
+    for (i = 0U; i < FAULT_STUCK_CONSEC - 1U; i++) {
+        TEST_ASSERT_FALSE(fault_det_update(&fd, 2215U, &just_cleared));
+    }
+    /* 300th after reset declares FAULT_STUCK */
+    TEST_ASSERT_TRUE(fault_det_update(&fd, 2215U, &just_cleared));
+    TEST_ASSERT_EQUAL_INT(FAULT_STUCK, fault_det_active_type(&fd));
+}
+
 void test_range_gate_skips_filter_during_fault(void)
 {
     const char *adc_csv = "test_rg_adc.csv";
@@ -349,20 +431,22 @@ void test_range_gate_skips_filter_during_fault(void)
     size_t n;
 
     /* Sequence:
-     * t=1   2100  in-range  → processed (1st valid, no history)
-     * t=2   4095  OPEN      → fault onset logged
-     * t=3   4095  OPEN      → still fault
-     * t=4..13  2100 ×10    → clears on t=13 (10th consecutive in-range)
-     * t=14  2100  in-range  → processed normally after clear
+     * t=1      2100  in-range → processed (1st valid, no history)
+     * t=2..4   4095  OPEN ×3  → fault onset logged on t=4 (3rd consecutive)
+     * t=5      4095  OPEN     → still fault
+     * t=6..15  2100 ×10       → clears on t=15 (10th consecutive in-range)
+     * t=16     2100  in-range → processed normally after clear
      */
     write_text_file(adc_csv,
         "t_s,adc_counts\n"
         "1,2100\n"
         "2,4095\n"
         "3,4095\n"
-        "4,2100\n5,2100\n6,2100\n7,2100\n8,2100\n"
-        "9,2100\n10,2100\n11,2100\n12,2100\n13,2100\n"
-        "14,2100\n");
+        "4,4095\n"
+        "5,4095\n"
+        "6,2100\n7,2100\n8,2100\n9,2100\n10,2100\n"
+        "11,2100\n12,2100\n13,2100\n14,2100\n15,2100\n"
+        "16,2100\n");
     write_text_file(req_csv, "t_s,frame_hex\n");
 
     argv_fake[0] = "run_tests";
@@ -379,11 +463,9 @@ void test_range_gate_skips_filter_during_fault(void)
     }
     hal_platform_shutdown();
 
-    /* 2 out-of-range OPEN + 9 in-range during fault = 11 fault_active_count;
-     * t=1 (pre-fault), t=13 (clearing sample), t=14 are processed.
-     * processed_count = 1 (t=1) + 1 (t=13 clears) + 1 (t=14) = 3 */
+    /* processed_count = 1 (t=1) + 1 (t=15 clears) + 1 (t=16) = 3 */
     TEST_ASSERT_EQUAL_UINT32(3U, s_test_app.processed_count);
-    /* 11 samples blocked by fault: t=2,3 (OOR) + t=4..12 (9 in-range during fault) */
+    /* 11 samples blocked by confirmed fault: t=4,5 (OOR) + t=6..14 (9 in-range during fault) */
     TEST_ASSERT_EQUAL_UINT32(11U, s_test_app.fault_active_count);
 
     fp = fopen("events.csv", "r");
@@ -495,17 +577,17 @@ void test_median_filter_reset_on_fault_clear(void)
     char *argv_fake[3];
 
     /* t=1..4  : 2100 (4 samples, not primed yet)
-     * t=5     : 4095 → FAULT_OPEN (filter was not primed, now fault active)
-     * t=6..15 : 2100 × 10 → fault clears on t=15 (filter resets + 1st input)
-     * t=16..19: 2100 × 4  → still not primed (need 4 more after clearing sample)
-     * t=20    : 2100 → 5th after reset → primed */
+     * t=5..7  : 4095 × 3 → FAULT_OPEN on 3rd consecutive sample
+     * t=8..17 : 2100 × 10 → fault clears on t=17 (filter resets + 1st input)
+     * t=18..21: 2100 × 4  → still not primed (need 4 more after clearing sample)
+     * t=22    : 2100 → 5th after reset → primed */
     write_text_file(adc_csv,
         "t_s,adc_counts\n"
         "1,2100\n2,2100\n3,2100\n4,2100\n"
-        "5,4095\n"
-        "6,2100\n7,2100\n8,2100\n9,2100\n10,2100\n"
-        "11,2100\n12,2100\n13,2100\n14,2100\n15,2100\n"
-        "16,2100\n17,2100\n18,2100\n19,2100\n20,2100\n");
+        "5,4095\n6,4095\n7,4095\n"
+        "8,2100\n9,2100\n10,2100\n11,2100\n12,2100\n"
+        "13,2100\n14,2100\n15,2100\n16,2100\n17,2100\n"
+        "18,2100\n19,2100\n20,2100\n21,2100\n22,2100\n");
     write_text_file(req_csv, "t_s,frame_hex\n");
 
     argv_fake[0] = "run_tests";
@@ -521,14 +603,12 @@ void test_median_filter_reset_on_fault_clear(void)
     }
     hal_platform_shutdown();
 
-    /* Filter should be primed at t=20 (t=15 reset + 15,16,17,18,19,20
-     * — wait: t=15 is the clearing sample (1st), then 16,17,18,19 (4 more),
-     * t=20 is the 5th => primed) */
+    /* Filter should be primed at t=22 (t=17 is 1st, 18..21 are 2..5 -> wait: 17,18,19,20,21 is 5th, 22 is 6th) */
     TEST_ASSERT_TRUE(s_test_app.filter_primed);
     TEST_ASSERT_EQUAL_UINT16(2100U, s_test_app.last_median);
 
-    /* Only 1 out-of-range sample triggered fault (t=5) */
-    TEST_ASSERT_EQUAL_UINT32(1U + 9U, s_test_app.fault_active_count); /* 1 OOR + 9 in-range before clear */
+    /* 1 confirmed fault sample (t=7) + 9 in-range during fault (t=8..16) */
+    TEST_ASSERT_EQUAL_UINT32(1U + 9U, s_test_app.fault_active_count);
 
     (void)remove(adc_csv);
     (void)remove(req_csv);
@@ -582,6 +662,10 @@ void test_app_pt100_conversion_waits_for_median(void)
     TEST_ASSERT_EQUAL_INT32(1, app.last_temperature_centi_c);
 
     TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, 6, 4095U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, 7, 4095U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, 8, 4095U));
     TEST_ASSERT_TRUE(app_step_one_sample(&app));
     TEST_ASSERT_EQUAL_INT32(APP_TEMPERATURE_INVALID,
                             app.last_temperature_centi_c);
@@ -641,6 +725,10 @@ void test_app_iir_smoothing_and_fault_recovery(void)
                             app.last_smoothed_temperature_centi_c);
     TEST_ASSERT_EQUAL_UINT16((uint16_t)test_centi_to_deci(expected), app.last_ir0);
 
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 4095U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 4095U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
     TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 4095U));
     TEST_ASSERT_TRUE(app_step_one_sample(&app));
     TEST_ASSERT_FALSE(app.iir_primed);
@@ -898,10 +986,12 @@ void test_alarm_sm_end_to_end_pipeline(void)
     for (; t <= 14; t++) {
         fprintf(adc_fp, "%d,2715\n", t);
     }
-    /* Fault open on t=15 -> immediate SENSOR_FAULT */
+    /* Fault open on t=15..17 (3 consecutive) -> FAULT_OPEN + SENSOR_FAULT */
     fprintf(adc_fp, "%d,4095\n", t++);
-    /* 10 good samples -> FAULT_CLEAR + SENSOR_FAULT->NORMAL */
-    for (; t <= 25; t++) {
+    fprintf(adc_fp, "%d,4095\n", t++);
+    fprintf(adc_fp, "%d,4095\n", t++);
+    /* 10 good samples (t=18..27) -> FAULT_CLEAR + SENSOR_FAULT->NORMAL */
+    for (; t <= 27; t++) {
         fprintf(adc_fp, "%d,2100\n", t);
     }
     fclose(adc_fp);
@@ -928,10 +1018,10 @@ void test_alarm_sm_end_to_end_pipeline(void)
     fclose(ev_fp);
 
     TEST_ASSERT_NOT_NULL(strstr(buf, "14,STATE,NORMAL,WARNING,"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "15,FAULT_OPEN,HEALTHY,FAULT_OPEN,"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "15,STATE,WARNING,SENSOR_FAULT,"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "25,FAULT_CLEAR,FAULT_OPEN,HEALTHY,"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "25,STATE,SENSOR_FAULT,NORMAL,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "17,FAULT_OPEN,HEALTHY,FAULT_OPEN,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "17,STATE,WARNING,SENSOR_FAULT,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "27,FAULT_CLEAR,FAULT_OPEN,HEALTHY,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "27,STATE,SENSOR_FAULT,NORMAL,"));
 
     (void)remove(adc_csv);
     (void)remove(req_csv);
@@ -1339,6 +1429,8 @@ void run_rm_core_tests(void)
     RUN_TEST(test_app_timestamp_reject_and_gap);
     RUN_TEST(test_fault_det_open_confirm_and_clear);
     RUN_TEST(test_fault_det_short_resets_clear_counter);
+    RUN_TEST(test_fault_det_stuck_confirm_and_clear);
+    RUN_TEST(test_fault_det_oor_breaks_stuck_run);
     RUN_TEST(test_range_gate_skips_filter_during_fault);
     RUN_TEST(test_median_filter_not_primed_until_5_samples);
     RUN_TEST(test_median_filter_spike_rejection);
