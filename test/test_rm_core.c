@@ -992,7 +992,7 @@ void test_alarm_sm_end_to_end_pipeline(void)
     fprintf(adc_fp, "%d,4095\n", t++);
     fprintf(adc_fp, "%d,4095\n", t++);
     /* 10 good samples (t=18..27) -> FAULT_CLEAR + SENSOR_FAULT->NORMAL */
-    for (; t <= 27; t++) {
+    for (;t <= 27; t++) {
         fprintf(adc_fp, "%d,2100\n", t);
     }
     fclose(adc_fp);
