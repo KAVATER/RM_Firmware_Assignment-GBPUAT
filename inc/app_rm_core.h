@@ -9,11 +9,12 @@
 #include "median_filter.h"
 #include "pt100.h"
 #include "alarm_sm.h"
+#include "modbus_ctx.h"
 
 #define APP_TEMPERATURE_INVALID INT32_MIN
 #define APP_IR0_UNPRIMED        0x8000U
 
-typedef struct {
+typedef struct app_ctx_s {
     sample_ring_t  ring;
     bool           has_last_sample;
     int32_t        last_t_s;
@@ -29,9 +30,7 @@ typedef struct {
     int32_t        last_smoothed_temperature_centi_c; /* IIR y, or invalid sentinel */
     uint16_t       last_ir0;           /* signed deci-degrees or APP_IR0_UNPRIMED */
     alarm_sm_t     alarm;              /* 4-state alarm state machine         */
-    /* Forward declarations / state structs for Modbus:
-     * modbus_ctx_t   modbus;
-     */
+    modbus_ctx_t   modbus;             /* Modbus RTU slave server             */
 } app_ctx_t;
 
 void app_init(app_ctx_t *app);

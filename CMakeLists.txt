@@ -16,6 +16,7 @@ add_executable(rm_firmware
     src/median_filter.c
     src/pt100.c
     src/alarm_sm.c
+    src/modbus_ctx.c
     hal/hal_wsl_mock.c
 )
 target_include_directories(rm_firmware PRIVATE inc)
@@ -30,6 +31,7 @@ add_executable(run_tests
     src/median_filter.c
     src/pt100.c
     src/alarm_sm.c
+    src/modbus_ctx.c
     hal/hal_wsl_mock.c
 )
 target_include_directories(run_tests PRIVATE inc test/unity)

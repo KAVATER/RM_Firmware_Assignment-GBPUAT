@@ -147,6 +147,7 @@ void app_init(app_ctx_t *app)
     app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
     reset_iir_filter(app);
     alarm_sm_init(&app->alarm);
+    modbus_init(&app->modbus);
 }
 
 bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
@@ -315,18 +316,43 @@ void app_drain_samples_until(app_ctx_t *app, int32_t max_t_s)
 void app_poll_modbus(app_ctx_t *app, int32_t now_t_s)
 {
     uint8_t  byte = 0U;
-    uint16_t rx_count = 0U;
+    bool     overflow = false;
+    uint16_t tx_len = 0U;
 
     if (app == NULL) {
         return;
     }
 
+    app->modbus.rx_len = 0U;
     while (hal_uart_rx(&byte)) {
-        rx_count++;
+        if (app->modbus.rx_len < MODBUS_BUF_SIZE) {
+            app->modbus.rx_buf[app->modbus.rx_len++] = byte;
+        } else {
+            overflow = true;
+        }
     }
 
-    if (rx_count > 0U) {
-        app_drain_samples_until(app, now_t_s);
+    if (app->modbus.rx_len == 0U && !overflow) {
+        return;
+    }
+
+    app_drain_samples_until(app, now_t_s);
+
+    if (overflow) {
+        app->modbus.req_drop_count++;
+        app->modbus.rx_len = 0U;
+        (void)hal_uart_tx(NULL, 0U);
+        return;
+    }
+
+    tx_len = modbus_process_frame(&app->modbus, app,
+                                  app->modbus.rx_buf, app->modbus.rx_len,
+                                  app->modbus.tx_buf, MODBUS_BUF_SIZE);
+    app->modbus.rx_len = 0U;
+
+    if (tx_len > 0U) {
+        (void)hal_uart_tx(app->modbus.tx_buf, tx_len);
+    } else {
         (void)hal_uart_tx(NULL, 0U);
     }
 }
