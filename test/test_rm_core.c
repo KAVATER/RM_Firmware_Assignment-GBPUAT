@@ -1019,9 +1019,9 @@ void test_alarm_sm_end_to_end_pipeline(void)
     fclose(ev_fp);
 
     TEST_ASSERT_NOT_NULL(strstr(buf, "14,STATE,NORMAL,WARNING,"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "17,FAULT_OPEN,HEALTHY,FAULT_OPEN,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "17,FAULT_OPEN,,,\n"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "17,STATE,WARNING,SENSOR_FAULT,"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "27,FAULT_CLEAR,FAULT_OPEN,HEALTHY,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "27,FAULT_CLEAR,,,\n"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "27,STATE,SENSOR_FAULT,NORMAL,"));
 
     (void)remove(adc_csv);
@@ -1160,7 +1160,7 @@ void test_modbus_fc03_read_holding_and_fc04_read_input(void)
     TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[9]));
     TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[11]));
 
-    /* Prime with 5 samples at 1024 (~0.01 C -> 0 deci-C) */
+    /* Prime with 5 samples at 1024 (~0.01 C -> 0 deci-C), then check 60s window */
     for (i = 0U; i < MEDIAN_WIN; i++) {
         TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, (int32_t)(i + 1U), 1024U));
         TEST_ASSERT_TRUE(app_step_one_sample(&app));
@@ -1169,9 +1169,33 @@ void test_modbus_fc03_read_holding_and_fc04_read_input(void)
     tx_len = modbus_process_frame(&app.modbus, &app, fc04_req, 8U, tx, sizeof(tx));
     TEST_ASSERT_EQUAL_UINT16(23U, tx_len);
     TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[3]));   /* IR0: 0.0 C */
-    TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[5]));   /* IR1: 0.0 C */
-    TEST_ASSERT_EQUAL_UINT16(1024U,  read_be16(&tx[7]));   /* IR2: median 1024 */
-    TEST_ASSERT_EQUAL_UINT16(5U,     read_be16(&tx[13]));  /* IR5: processed 5 */
+    TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[5]));   /* IR1: 60s min 0.0 C */
+    TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[7]));   /* IR2: 60s max 0.0 C */
+    TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[13]));  /* IR5: 0 events logged */
+    TEST_ASSERT_EQUAL_UINT16(0U,     read_be16(&tx[15]));  /* IR6: uptime high word */
+    TEST_ASSERT_EQUAL_UINT16(5U,     read_be16(&tx[17]));  /* IR7: uptime low word = 5 */
+
+    /* Push warmer sample at t=66 (t=5 falls outside t_s > 66 - 60 = 6):
+     * 60s min must exclude t=5 and match the new higher smoothed value. */
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, 66, 2100U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    tx_len = modbus_process_frame(&app.modbus, &app, fc04_req, 8U, tx, sizeof(tx));
+    TEST_ASSERT_EQUAL_UINT16(23U, tx_len);
+    TEST_ASSERT_EQUAL_UINT16(1U,  read_be16(&tx[13]));  /* IR5: 1 DATA_GAP event */
+    TEST_ASSERT_EQUAL_UINT16(66U, read_be16(&tx[17]));  /* IR7: uptime = 66 */
+    TEST_ASSERT_EQUAL_UINT16(read_be16(&tx[3]), read_be16(&tx[5])); /* only t=66 in window */
+    TEST_ASSERT_EQUAL_UINT16(read_be16(&tx[3]), read_be16(&tx[7]));
+
+    /* Trigger FAULT_OPEN (3x 4095) -> IR4 bit 0 = 0x0001, IR0 = 0x8000 */
+    for (i = 0U; i < FAULT_OOR_CONFIRM; i++) {
+        TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, (int32_t)(67U + i), 4095U));
+        TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    }
+    tx_len = modbus_process_frame(&app.modbus, &app, fc04_req, 8U, tx, sizeof(tx));
+    TEST_ASSERT_EQUAL_HEX16(0x8000U, read_be16(&tx[3]));  /* IR0: invalid during fault */
+    TEST_ASSERT_EQUAL_UINT16(3U,     read_be16(&tx[9]));  /* IR3: SENSOR_FAULT */
+    TEST_ASSERT_EQUAL_UINT16(0x0001U, read_be16(&tx[11])); /* IR4: bit 0 = OPEN */
+    TEST_ASSERT_EQUAL_UINT16(3U,     read_be16(&tx[13])); /* IR5: GAP + FAULT_OPEN + STATE */
 }
 
 void test_modbus_fc06_fc16_and_broadcast(void)
@@ -1204,11 +1228,39 @@ void test_modbus_fc06_fc16_and_broadcast(void)
 
     app_init(&app);
 
-    /* FC06 valid write */
+    /* FC06 H = 0 (46000) < min allowed 5 -> MUST reject with exception 0x03 */
     tx_len = modbus_process_frame(&app.modbus, &app, fc06_hyst0, 8U, tx, sizeof(tx));
-    TEST_ASSERT_EQUAL_UINT16(8U, tx_len);
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(fc06_hyst0, tx, 8U);
-    TEST_ASSERT_EQUAL_INT16(0, app.alarm.h_deci_c);
+    TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+    TEST_ASSERT_EQUAL_HEX8(0x86U, tx[1]);
+    TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+    TEST_ASSERT_EQUAL_INT16(30, app.alarm.h_deci_c);
+
+    /* FC06 valid write HR2 = 50 (within 5..100) -> 8-byte echo */
+    {
+        static const uint8_t fc06_hyst50_p[6] = {
+            0x11U, 0x06U, 0x00U, 0x02U, 0x00U, 0x32U
+        };
+        uint8_t fc06_hyst50[8];
+        (void)build_mb_frame_with_crc(fc06_hyst50, fc06_hyst50_p, 6U);
+        tx_len = modbus_process_frame(&app.modbus, &app, fc06_hyst50, 8U, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(8U, tx_len);
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(fc06_hyst50, tx, 8U);
+        TEST_ASSERT_EQUAL_INT16(50, app.alarm.h_deci_c);
+    }
+
+    /* FC06 N = 121 (> max 120) -> exception 0x03 */
+    {
+        static const uint8_t fc06_n121_p[6] = {
+            0x11U, 0x06U, 0x00U, 0x03U, 0x00U, 121U
+        };
+        uint8_t fc06_n121[8];
+        (void)build_mb_frame_with_crc(fc06_n121, fc06_n121_p, 6U);
+        tx_len = modbus_process_frame(&app.modbus, &app, fc06_n121, 8U, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x86U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+        TEST_ASSERT_EQUAL_UINT8(10U, app.alarm.n_samples);
+    }
 
     /* FC16 valid write */
     tx_len = modbus_process_frame(&app.modbus, &app, fc16_set_wa, 13U, tx, sizeof(tx));

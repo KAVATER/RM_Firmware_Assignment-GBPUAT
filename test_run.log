@@ -1,39 +1,39 @@
 ./run_tests
-test/test_main.c:1511:test_sample_ring_push_pop_and_wrap:PASS
-test/test_main.c:1512:test_app_drain_samples_until_timestamp:PASS
-test/test_main.c:1513:test_hal_csv_replay_ordering_and_outputs:PASS
-test/test_main.c:1514:test_app_timestamp_reject_and_gap:PASS
-test/test_main.c:1515:test_fault_det_open_confirm_and_clear:PASS
-test/test_main.c:1516:test_fault_det_short_resets_clear_counter:PASS
-test/test_main.c:1517:test_fault_det_stuck_confirm_and_clear:PASS
-test/test_main.c:1518:test_fault_det_oor_breaks_stuck_run:PASS
-test/test_main.c:1519:test_range_gate_skips_filter_during_fault:PASS
-test/test_main.c:1520:test_median_filter_not_primed_until_5_samples:PASS
-test/test_main.c:1521:test_median_filter_spike_rejection:PASS
-test/test_main.c:1522:test_median_filter_two_spike_rejection:PASS
-test/test_main.c:1523:test_median_filter_slides_correctly:PASS
-test/test_main.c:1524:test_median_filter_reset_on_fault_clear:PASS
-test/test_main.c:1525:test_pt100_counts_to_centi_c:PASS
-test/test_main.c:1526:test_app_pt100_conversion_waits_for_median:PASS
-test/test_main.c:1527:test_app_iir_smoothing_and_fault_recovery:PASS
-test/test_main.c:1529:test_alarm_sm_normal_to_warning:PASS
-test/test_main.c:1530:test_alarm_sm_normal_skips_to_alarm:PASS
-test/test_main.c:1531:test_alarm_sm_warning_to_alarm:PASS
-test/test_main.c:1532:test_alarm_sm_hysteresis_clears_warning:PASS
-test/test_main.c:1533:test_alarm_sm_alarm_to_warning_not_normal:PASS
-test/test_main.c:1534:test_alarm_sm_fault_enters_sensor_fault:PASS
-test/test_main.c:1535:test_alarm_sm_fault_clear_returns_normal:PASS
-test/test_main.c:1536:test_alarm_sm_debounce_reset_on_dip:PASS
-test/test_main.c:1537:test_alarm_sm_mixed_warn_then_alarm_enters_warning:PASS
-test/test_main.c:1538:test_alarm_sm_end_to_end_pipeline:PASS
-test/test_main.c:1539:test_alarm_sm_state_str:PASS
-test/test_main.c:1541:test_modbus_crc16_and_drops:PASS
-test/test_main.c:1542:test_modbus_fc03_read_holding_and_fc04_read_input:PASS
-test/test_main.c:1543:test_modbus_fc06_fc16_and_broadcast:PASS
-test/test_main.c:1544:test_modbus_exceptions_01_02_03:PASS
-test/test_main.c:1545:test_modbus_app_poll_end_to_end:PASS
-test/test_main.c:1547:test_pd_proc_baseline_threshold_and_empty:PASS
-test/test_main.c:1548:test_pd_proc_pulses_phase_tiebreak_and_mean_floor:PASS
+test/test_main.c:1563:test_sample_ring_push_pop_and_wrap:PASS
+test/test_main.c:1564:test_app_drain_samples_until_timestamp:PASS
+test/test_main.c:1565:test_hal_csv_replay_ordering_and_outputs:PASS
+test/test_main.c:1566:test_app_timestamp_reject_and_gap:PASS
+test/test_main.c:1567:test_fault_det_open_confirm_and_clear:PASS
+test/test_main.c:1568:test_fault_det_short_resets_clear_counter:PASS
+test/test_main.c:1569:test_fault_det_stuck_confirm_and_clear:PASS
+test/test_main.c:1570:test_fault_det_oor_breaks_stuck_run:PASS
+test/test_main.c:1571:test_range_gate_skips_filter_during_fault:PASS
+test/test_main.c:1572:test_median_filter_not_primed_until_5_samples:PASS
+test/test_main.c:1573:test_median_filter_spike_rejection:PASS
+test/test_main.c:1574:test_median_filter_two_spike_rejection:PASS
+test/test_main.c:1575:test_median_filter_slides_correctly:PASS
+test/test_main.c:1576:test_median_filter_reset_on_fault_clear:PASS
+test/test_main.c:1577:test_pt100_counts_to_centi_c:PASS
+test/test_main.c:1578:test_app_pt100_conversion_waits_for_median:PASS
+test/test_main.c:1579:test_app_iir_smoothing_and_fault_recovery:PASS
+test/test_main.c:1581:test_alarm_sm_normal_to_warning:PASS
+test/test_main.c:1582:test_alarm_sm_normal_skips_to_alarm:PASS
+test/test_main.c:1583:test_alarm_sm_warning_to_alarm:PASS
+test/test_main.c:1584:test_alarm_sm_hysteresis_clears_warning:PASS
+test/test_main.c:1585:test_alarm_sm_alarm_to_warning_not_normal:PASS
+test/test_main.c:1586:test_alarm_sm_fault_enters_sensor_fault:PASS
+test/test_main.c:1587:test_alarm_sm_fault_clear_returns_normal:PASS
+test/test_main.c:1588:test_alarm_sm_debounce_reset_on_dip:PASS
+test/test_main.c:1589:test_alarm_sm_mixed_warn_then_alarm_enters_warning:PASS
+test/test_main.c:1590:test_alarm_sm_end_to_end_pipeline:PASS
+test/test_main.c:1591:test_alarm_sm_state_str:PASS
+test/test_main.c:1593:test_modbus_crc16_and_drops:PASS
+test/test_main.c:1594:test_modbus_fc03_read_holding_and_fc04_read_input:PASS
+test/test_main.c:1595:test_modbus_fc06_fc16_and_broadcast:PASS
+test/test_main.c:1596:test_modbus_exceptions_01_02_03:PASS
+test/test_main.c:1597:test_modbus_app_poll_end_to_end:PASS
+test/test_main.c:1599:test_pd_proc_baseline_threshold_and_empty:PASS
+test/test_main.c:1600:test_pd_proc_pulses_phase_tiebreak_and_mean_floor:PASS
 
 -----------------------
 35 Tests 0 Failures 0 Ignored 
@@ -45,4 +45,4 @@ gcc -std=c99 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit
 	stretch/S5_modbus_fuzz/fuzz_modbus.c src/app_rm_core.c src/sample_ring.c src/fault_det.c src/median_filter.c \
 	src/pt100.c src/alarm_sm.c src/modbus_ctx.c hal/hal_wsl_mock.c -o build/fuzz_modbus
 ./build/fuzz_modbus
-FUZZ PASS: 1500000 frames | ok=8311 | exceptions=664431 | silent/dropped=827258
+FUZZ PASS: 1500000 frames | ok=6524 | exceptions=666221 | silent/dropped=827255

@@ -10,21 +10,21 @@
  *   FC16 (0x10) – Write Multiple Holding Registers
  *
  * Holding Registers (R/W, configuration — mirrors alarm_sm_t thresholds):
- *   HR0 : Warning threshold W   (int16_t, 0.1 °C, default 850 = 85.0 °C)
- *   HR1 : Alarm threshold A     (int16_t, 0.1 °C, default 950 = 95.0 °C)
- *   HR2 : Hysteresis H          (int16_t, 0.1 °C, default  30 =  3.0 °C)
- *   HR3 : Debounce count N      (uint16_t, samples, default 10)
+ *   HR0 : Warning threshold W   (int16_t, 0.1 °C, default 850, allowed 0..1500)
+ *   HR1 : Alarm threshold A     (int16_t, 0.1 °C, default 950, allowed 0..1500, A > W)
+ *   HR2 : Hysteresis H          (int16_t, 0.1 °C, default  30, allowed 5..100)
+ *   HR3 : Debounce count N      (uint16_t, samples, default 10, allowed 1..120)
  *
  * Input Registers (RO, live telemetry):
  *   IR0 : Smoothed temperature  (int16_t, 0.1 °C, or 0x8000 unprimed/fault)
- *   IR1 : Median temperature    (int16_t, 0.1 °C, or 0x8000 unprimed/fault)
- *   IR2 : Median ADC counts     (uint16_t, counts, or 0x8000 unprimed/fault)
+ *   IR1 : 60 s minimum temp     (int16_t, 0.1 °C, t_s > now - 60, or 0x8000)
+ *   IR2 : 60 s maximum temp     (int16_t, 0.1 °C, t_s > now - 60, or 0x8000)
  *   IR3 : Alarm state           (0=NORMAL, 1=WARNING, 2=ALARM, 3=SENSOR_FAULT)
- *   IR4 : Active sensor fault   (0=NONE, 1=OPEN, 2=SHORT, 3=STUCK)
- *   IR5 : Processed sample count (low 16 bits)
- *   IR6 : Rejected sample count  (low 16 bits)
- *   IR7 : Fault-blocked count    (low 16 bits)
- *   IR8 : Bad CRC frame count    (low 16 bits)
+ *   IR4 : Fault flags           (bit 0=OPEN, bit 1=SHORT, bit 2=STUCK)
+ *   IR5 : Events logged so far  (saturates at 65535)
+ *   IR6 : Uptime high word      (last_t_s uint32 >> 16)
+ *   IR7 : Uptime low word       (last_t_s uint32 & 0xFFFF)
+ *   IR8 : Bad CRC frame count   (saturates at 65535)
  */
 #ifndef MODBUS_CTX_H
 #define MODBUS_CTX_H

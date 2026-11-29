@@ -49,6 +49,59 @@ static void reset_iir_filter(app_ctx_t *app)
     app->last_ir0 = APP_IR0_UNPRIMED;
 }
 
+static void app_log_event(app_ctx_t *app, int32_t t_s, const char *event,
+                          const char *from_str, const char *to_str,
+                          const char *value_str)
+{
+    hal_log_event(t_s, event, from_str, to_str, value_str);
+    app->events_logged++;
+}
+
+static void hist_push(app_ctx_t *app, int32_t t_s, int16_t deci_c)
+{
+    app->hist[app->hist_head].t_s    = t_s;
+    app->hist[app->hist_head].deci_c = deci_c;
+    app->hist_head = (uint8_t)((app->hist_head + 1U) % APP_HIST_CAP);
+    if (app->hist_count < APP_HIST_CAP) {
+        app->hist_count++;
+    }
+}
+
+void app_get_60s_minmax(const app_ctx_t *app, uint16_t *out_min, uint16_t *out_max)
+{
+    uint8_t i;
+    bool found = false;
+    int16_t min_v = 0;
+    int16_t max_v = 0;
+    int64_t cutoff;
+
+    if (out_min != NULL) { *out_min = APP_IR0_UNPRIMED; }
+    if (out_max != NULL) { *out_max = APP_IR0_UNPRIMED; }
+    if (app == NULL || !app->has_last_sample || app->hist_count == 0U) {
+        return;
+    }
+
+    cutoff = (int64_t)app->last_t_s - 60LL;
+    for (i = 0U; i < app->hist_count; i++) {
+        if ((int64_t)app->hist[i].t_s > cutoff) {
+            int16_t v = app->hist[i].deci_c;
+            if (!found) {
+                min_v = v;
+                max_v = v;
+                found = true;
+            } else {
+                if (v < min_v) { min_v = v; }
+                if (v > max_v) { max_v = v; }
+            }
+        }
+    }
+
+    if (found) {
+        if (out_min != NULL) { *out_min = (uint16_t)min_v; }
+        if (out_max != NULL) { *out_max = (uint16_t)max_v; }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /*  Half-away-from-zero rounding: centi-degrees → deci-degrees        */
 /*  E.g.  8507 → 851,  -8507 → -851,  8505 → 851,  -8505 → -851    */
@@ -137,14 +190,17 @@ void app_init(app_ctx_t *app)
     fault_det_init(&app->fault_det);
     median_filter_reset(&app->median_filt);
 
-    app->has_last_sample   = false;
-    app->last_t_s          = 0;
-    app->processed_count   = 0U;
-    app->rejected_count    = 0U;
+    app->has_last_sample    = false;
+    app->last_t_s           = 0;
+    app->processed_count    = 0U;
+    app->rejected_count     = 0U;
+    app->events_logged      = 0U;
     app->fault_active_count = 0U;
-    app->filter_primed     = false;
-    app->last_median       = 0x8000U;
+    app->filter_primed      = false;
+    app->last_median        = 0x8000U;
     app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
+    app->hist_head          = 0U;
+    app->hist_count         = 0U;
     reset_iir_filter(app);
     alarm_sm_init(&app->alarm);
     modbus_init(&app->modbus);
@@ -179,7 +235,7 @@ bool app_step_one_sample(app_ctx_t *app)
     if (app->has_last_sample) {
         if (s.t_s <= app->last_t_s) {
             u32_to_str((uint32_t)s.adc_counts, val_buf, sizeof(val_buf));
-            hal_log_event(s.t_s, "SAMPLE_REJECTED", "", "", val_buf);
+            app_log_event(app, s.t_s, "SAMPLE_REJECTED", "", "", val_buf);
             app->rejected_count++;
             return true;   /* consumed; do NOT update last_t_s */
         }
@@ -187,7 +243,7 @@ bool app_step_one_sample(app_ctx_t *app)
         if ((s.t_s - app->last_t_s) > 1) {
             uint32_t missing = (uint32_t)(s.t_s - app->last_t_s - 1);
             u32_to_str(missing, val_buf, sizeof(val_buf));
-            hal_log_event(s.t_s, "DATA_GAP", "", "", val_buf);
+            app_log_event(app, s.t_s, "DATA_GAP", "", "", val_buf);
         }
     }
 
@@ -202,17 +258,13 @@ bool app_step_one_sample(app_ctx_t *app)
         fault_type_t cur = fault_det_active_type(&app->fault_det);
         if (cur != prev_fault) {
             /* Fault just declared (or changed fault type) — log it */
-            const char *from_str = (prev_fault == FAULT_NONE)
-                                   ? "HEALTHY"
-                                   : fault_det_type_str(prev_fault);
-            hal_log_event(s.t_s, fault_det_type_str(cur),
-                          from_str, fault_det_type_str(cur), "");
+            app_log_event(app, s.t_s, fault_det_type_str(cur), "", "", "");
         }
         /* Alarm SM: immediate transition to SENSOR_FAULT if not already there */
         {
             alarm_state_t prev_alarm = alarm_sm_state(&app->alarm);
             if (alarm_sm_update(&app->alarm, 0, true, false)) {
-                hal_log_event(s.t_s, "STATE",
+                app_log_event(app, s.t_s, "STATE",
                               alarm_sm_state_str(prev_alarm),
                               alarm_sm_state_str(alarm_sm_state(&app->alarm)),
                               "");
@@ -232,13 +284,12 @@ bool app_step_one_sample(app_ctx_t *app)
 
     /* Log fault CLEAR and reset the median window */
     if (just_cleared) {
-        hal_log_event(s.t_s, "FAULT_CLEAR",
-                      fault_det_type_str(prev_fault), "HEALTHY", "");
+        app_log_event(app, s.t_s, "FAULT_CLEAR", "", "", "");
         /* Alarm SM: immediate return to NORMAL */
         {
             alarm_state_t prev_alarm = alarm_sm_state(&app->alarm);
             if (alarm_sm_update(&app->alarm, 0, false, true)) {
-                hal_log_event(s.t_s, "STATE",
+                app_log_event(app, s.t_s, "STATE",
                               alarm_sm_state_str(prev_alarm),
                               alarm_sm_state_str(alarm_sm_state(&app->alarm)),
                               "");
@@ -263,7 +314,7 @@ bool app_step_one_sample(app_ctx_t *app)
             app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
             reset_iir_filter(app);
             u32_to_str((uint32_t)median, val_buf, sizeof(val_buf));
-            hal_log_event(s.t_s, "PT100_CONVERSION_ERROR", "", "", val_buf);
+            app_log_event(app, s.t_s, "PT100_CONVERSION_ERROR", "", "", val_buf);
         } else if (!app->iir_primed) {
             app->last_smoothed_temperature_centi_c =
                 app->last_temperature_centi_c;
@@ -278,9 +329,10 @@ bool app_step_one_sample(app_ctx_t *app)
     }
 
     if (app->iir_primed) {
-        app->last_ir0 =
-            (uint16_t)centi_to_deci_round(
-                app->last_smoothed_temperature_centi_c);
+        int16_t deci = centi_to_deci_round(
+            app->last_smoothed_temperature_centi_c);
+        app->last_ir0 = (uint16_t)deci;
+        hist_push(app, s.t_s, deci);
 
         /* -------- Stage 6: Alarm state machine ----------------------- */
         {
@@ -292,7 +344,7 @@ bool app_step_one_sample(app_ctx_t *app)
                 i32_to_2decimal_str(
                     app->last_smoothed_temperature_centi_c,
                     temp_str, sizeof(temp_str));
-                hal_log_event(s.t_s, "STATE",
+                app_log_event(app, s.t_s, "STATE",
                               alarm_sm_state_str(prev_alarm),
                               alarm_sm_state_str(
                                   alarm_sm_state(&app->alarm)),

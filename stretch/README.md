@@ -37,5 +37,5 @@ make fuzz
 Compiles `S5_modbus_fuzz/fuzz_modbus.c` with `-fsanitize=address,undefined` and feeds **1,500,000 frames** (random noise `0–300` bytes, valid-CRC mutated frames, boundary `FC03`/`FC04`/`FC06`/`FC16` payloads, small `tx_cap` values, and 16-byte buffer guard canaries) into `modbus_process_frame()`.
 
 ### Findings
-- **Run result:** `FUZZ PASS: 1500000 frames | ok=8311 | exceptions=664431 | silent/dropped=827258`
+- **Run result:** `FUZZ PASS: 1500000 frames | ok=6524 | exceptions=666221 | silent/dropped=827255`
 - **Issues found / fixed:** **0 AddressSanitizer errors, 0 UBSan errors, and 0 buffer-canary/CRC/length invariant violations** — explicit `rx_len` checks, `uint32_t` bounds math `(uint32_t)start + (uint32_t)qty`, and `tx_cap` guards prevented overflows and out-of-bounds reads/writes across all 1.5M frames.

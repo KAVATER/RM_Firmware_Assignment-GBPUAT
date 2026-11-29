@@ -10,9 +10,12 @@
 #define MODBUS_MAX_READ_REGS      125U
 #define MODBUS_MAX_WRITE_REGS     123U
 
-#define MODBUS_TEMP_MIN_DECI_C    (-550)
-#define MODBUS_TEMP_MAX_DECI_C    1600
-#define MODBUS_MAX_DEBOUNCE       255U
+#define MODBUS_TEMP_MIN_DECI_C    0
+#define MODBUS_TEMP_MAX_DECI_C    1500
+#define MODBUS_HYST_MIN_DECI_C    5
+#define MODBUS_HYST_MAX_DECI_C    100
+#define MODBUS_MIN_DEBOUNCE       1U
+#define MODBUS_MAX_DEBOUNCE       120U
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -48,17 +51,6 @@ static uint16_t build_exception(uint8_t *tx_buf, uint16_t tx_cap,
     return finalize_frame(tx_buf, 3U);
 }
 
-static int16_t mb_centi_to_deci_round(int32_t centi_c)
-{
-    int32_t deci;
-    if (centi_c >= 0) {
-        deci = (centi_c + 5) / 10;
-    } else {
-        deci = (centi_c - 5) / 10;
-    }
-    return (int16_t)deci;
-}
-
 static uint16_t read_holding_reg(const app_ctx_t *app, uint16_t idx)
 {
     switch (idx) {
@@ -70,34 +62,45 @@ static uint16_t read_holding_reg(const app_ctx_t *app, uint16_t idx)
     }
 }
 
+static uint16_t sat_u16(uint32_t v)
+{
+    return (v > 65535U) ? 65535U : (uint16_t)v;
+}
+
 static uint16_t read_input_reg(const app_ctx_t *app, uint16_t idx)
 {
+    uint16_t min_60s;
+    uint16_t max_60s;
+    uint32_t uptime_s;
+
     switch (idx) {
     case 0U:
         return app->last_ir0;
     case 1U:
-        if (!app->filter_primed ||
-            app->last_temperature_centi_c == APP_TEMPERATURE_INVALID) {
-            return APP_IR0_UNPRIMED;
-        }
-        return (uint16_t)mb_centi_to_deci_round(app->last_temperature_centi_c);
+        app_get_60s_minmax(app, &min_60s, &max_60s);
+        return min_60s;
     case 2U:
-        if (fault_det_is_active(&app->fault_det) || !app->filter_primed) {
-            return APP_IR0_UNPRIMED;
-        }
-        return app->last_median;
+        app_get_60s_minmax(app, &min_60s, &max_60s);
+        return max_60s;
     case 3U:
         return (uint16_t)alarm_sm_state(&app->alarm);
     case 4U:
-        return (uint16_t)fault_det_active_type(&app->fault_det);
+        switch (fault_det_active_type(&app->fault_det)) {
+        case FAULT_OPEN:  return 0x0001U;
+        case FAULT_SHORT: return 0x0002U;
+        case FAULT_STUCK: return 0x0004U;
+        default:          return 0x0000U;
+        }
     case 5U:
-        return (uint16_t)(app->processed_count & 0xFFFFU);
+        return sat_u16(app->events_logged);
     case 6U:
-        return (uint16_t)(app->rejected_count & 0xFFFFU);
+        uptime_s = app->has_last_sample ? (uint32_t)app->last_t_s : 0U;
+        return (uint16_t)(uptime_s >> 16U);
     case 7U:
-        return (uint16_t)(app->fault_active_count & 0xFFFFU);
+        uptime_s = app->has_last_sample ? (uint32_t)app->last_t_s : 0U;
+        return (uint16_t)(uptime_s & 0xFFFFU);
     case 8U:
-        return (uint16_t)(app->modbus.crc_err_count & 0xFFFFU);
+        return sat_u16(app->modbus.crc_err_count);
     default:
         return 0U;
     }
@@ -116,10 +119,10 @@ static bool validate_and_commit_hr(modbus_ctx_t *mb, app_ctx_t *app,
     if (w_cand >= a_cand) {
         return false;
     }
-    if (h_cand < 0 || h_cand > (a_cand - w_cand + 500)) {
+    if (h_cand < MODBUS_HYST_MIN_DECI_C || h_cand > MODBUS_HYST_MAX_DECI_C) {
         return false;
     }
-    if (n_cand < 1U || n_cand > MODBUS_MAX_DEBOUNCE) {
+    if (n_cand < MODBUS_MIN_DEBOUNCE || n_cand > MODBUS_MAX_DEBOUNCE) {
         return false;
     }
 

@@ -126,22 +126,22 @@ Produces `build/rm_firmware.elf`, `build/rm_firmware.bin`, `build/rm_firmware.he
 | Register | Description | Format / Units |
 | :--- | :--- | :--- |
 | `IR0` | Smoothed temperature | `int16_t` in `0.1 °C` (`0x8000` if unprimed/faulted) |
-| `IR1` | Median-filtered temperature | `int16_t` in `0.1 °C` (`0x8000` if unprimed/faulted) |
-| `IR2` | Median ADC counts | `uint16_t` (`0x8000` if unprimed/faulted) |
+| `IR1` | 60 s minimum temperature | `int16_t` in `0.1 °C`, `t_s > now - 60` (`0x8000` if none) |
+| `IR2` | 60 s maximum temperature | `int16_t` in `0.1 °C`, `t_s > now - 60` (`0x8000` if none) |
 | `IR3` | Alarm state | `0=NORMAL`, `1=WARNING`, `2=ALARM`, `3=SENSOR_FAULT` |
-| `IR4` | Active sensor fault | `0=NONE`, `1=FAULT_OPEN`, `2=FAULT_SHORT`, `3=FAULT_STUCK` |
-| `IR5` | Processed sample count | `uint16_t` (low 16 bits) |
-| `IR6` | Rejected sample count | `uint16_t` (low 16 bits) |
-| `IR7` | Fault-blocked sample count | `uint16_t` (low 16 bits) |
-| `IR8` | Bad CRC frame count | `uint16_t` (low 16 bits) |
+| `IR4` | Fault flags bitmask | `bit 0=OPEN (1)`, `bit 1=SHORT (2)`, `bit 2=STUCK (4)` |
+| `IR5` | Events logged so far | `uint16_t` (saturates at `65535`) |
+| `IR6` | Uptime high word | `last_t_s` (`uint32_t >> 16`) |
+| `IR7` | Uptime low word | `last_t_s` (`uint32_t & 0xFFFF`) |
+| `IR8` | Bad CRC frame count | `uint16_t` (saturates at `65535`) |
 
 ### Holding Registers (`FC03` / `FC06` / `FC16`, Read/Write)
 | Register | Description | Default | Units |
 | :--- | :--- | :--- | :--- |
-| `HR0` | Warning threshold (`W`) | `850` (`85.0 °C`) | `0.1 °C` (`-550 <= W < A`) |
-| `HR1` | Alarm threshold (`A`) | `950` (`95.0 °C`) | `0.1 °C` (`W < A <= 1600`) |
-| `HR2` | Hysteresis (`H`) | `30` (`3.0 °C`) | `0.1 °C` (`H >= 0`) |
-| `HR3` | Debounce sample count (`N`) | `10` | samples (`1..255`) |
+| `HR0` | Warning threshold (`W`) | `850` (`85.0 °C`) | `0.1 °C` (`0 <= W < A`, `0..1500`) |
+| `HR1` | Alarm threshold (`A`) | `950` (`95.0 °C`) | `0.1 °C` (`W < A <= 1500`) |
+| `HR2` | Hysteresis (`H`) | `30` (`3.0 °C`) | `0.1 °C` (`5..100`) |
+| `HR3` | Debounce sample count (`N`) | `10` | samples (`1..120`) |
 
 ---
 

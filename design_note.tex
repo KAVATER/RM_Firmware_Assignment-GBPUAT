@@ -115,19 +115,19 @@ Table~\ref{tab:mem} lists section sizes measured via \texttt{arm-none-eabi-size}
 \toprule
 \textbf{Module / Binary} & \textbf{.text (Flash)} & \textbf{.data} & \textbf{.bss (RAM)} & \textbf{Primary Contents} \\
 \midrule
-\texttt{main.o} & 140\,B & 0\,B & 1,132\,B & \texttt{g\_app} (\texttt{sample\_ring}=524\,B, \texttt{modbus}=532\,B, Dters/SM) \\
-\texttt{app\_rm\_core.o} & 1,683\,B & 0\,B & 0\,B & 7-stage pipeline, integer formatters \\
-\texttt{modbus\_ctx.o} & 1,880\,B & 0\,B & 0\,B & RTU parser, CRC-16, FC03/04/06/16, exceptions \\
+\texttt{main.o} & 140\,B & 0\,B & 1,652\,B & \texttt{g\_app} (\texttt{sample\_ring}=524\,B, \texttt{modbus}=536\,B, 60\,s \texttt{hist}=512\,B) \\
+\texttt{app\_rm\_core.o} & 1,923\,B & 0\,B & 0\,B & 7-stage pipeline, 60\,s min/max, integer formatters \\
+\texttt{modbus\_ctx.o} & 1,750\,B & 0\,B & 0\,B & RTU parser, CRC-16, FC03/04/06/16, exceptions \\
 \texttt{pt100.o} & 432\,B & 0\,B & 0\,B & 44-entry $\times$ 4\,B LUT (176\,B in \texttt{.rodata}) + interpolation \\
 \texttt{fault\_det.o} + \texttt{alarm\_sm.o} & 765\,B & 0\,B & 0\,B & OPEN/SHORT/STUCK + 4-state hysteresis SM \\
 \texttt{median\_filter.o} + \texttt{sample\_ring.o} & 424\,B & 0\,B & 0\,B & 5-sample insertion sort + SPSC ring \\
 \texttt{hal\_stm32.o} & 220\,B & 0\,B & 0\,B & Nucleo-F401RE GPIO/HAL stubs \\
-STM32CubeF4 + Startup + Linker Reserve & 4,484\,B & 12\,B & 1,568\,B & HAL drivers + \texttt{\_Min\_Heap}(512\,B) + \texttt{\_Min\_Stack}(1,024\,B) \\
+STM32CubeF4 + Startup + Linker Reserve & 4,486\,B & 12\,B & 1,568\,B & HAL drivers + \texttt{\_Min\_Heap}(512\,B) + \texttt{\_Min\_Stack}(1,024\,B) \\
 \midrule
-\textbf{Total Linked ELF (\texttt{rm\_firmware.elf})} & \textbf{10,028\,B} & \textbf{12\,B} & \textbf{2,700\,B} & \textbf{Flash: 9.80\,KB \quad|\quad Static RAM: 2.65\,KB / 16\,KB} \\
+\textbf{Total Linked ELF (\texttt{rm\_firmware.elf})} & \textbf{10,140\,B} & \textbf{12\,B} & \textbf{3,220\,B} & \textbf{Flash: 9.91\,KB \quad|\quad Static RAM: 3.16\,KB / 16\,KB} \\
 \bottomrule
 \end{tabularx}
-\caption{Measured Cortex-M4 ELF memory footprint (\texttt{build/rm\_firmware.map}). Core application static RAM (\texttt{g\_app}) is only 1,132\,B (6.9\% of a 16\,KB SRAM budget), leaving $>$13\,KB free headroom.}
+\caption{Measured Cortex-M4 ELF memory footprint (\texttt{build/rm\_firmware.map}). Core application static RAM (\texttt{g\_app}) is 1,652\,B (10.1\% of a 16\,KB SRAM budget), leaving $>$12.8\,KB free headroom.}
 \label{tab:mem}
 \end{table}
 
@@ -150,7 +150,7 @@ At $f_{\text{CPU}} = 48\text{\,MHz}$, $1\text{ cycle} = 1 / (48\times 10^6)\text
 \begin{enumerate}
     \item \textbf{Corrupted or Out-of-Order Time Base:} \texttt{app\_step\_one\_sample()} rejects $t_s \le \texttt{last\_t\_s}$ (\texttt{SAMPLE\_REJECTED}) without corrupting \texttt{last\_t\_s} or filter history, and records drops via \texttt{DATA\_GAP} without interpolating synthetic temperatures.
     \item \textbf{Sensor Break, Short, Stuck ADC, and Electrical Spikes:} Out-of-range spikes (1--2 samples) are blocked from the median window before fault declaration; 3 consecutive out-of-range samples confirm \texttt{FAULT\_OPEN}/\texttt{FAULT\_SHORT}; 300 identical in-range samples confirm \texttt{FAULT\_STUCK}; 1--2 in-range spikes are rejected by the median-of-5 filter; and recovery requires 10 consecutive valid (or changed, for \texttt{STUCK}) samples before resetting filters empty and returning to \texttt{NORMAL}.
-    \item \textbf{Hostile / Malformed Modbus RTU Traffic \& Unsafe Threshold Writes:} Short ($<4$\,B), bad-CRC (counted in \texttt{IR8}), and non-matching frames are silently dropped; \texttt{uint32\_t} address-addition prevents \texttt{uint16\_t} wrap-around; \texttt{FC16} validates \texttt{byte\_count} and checks full-set limits ($-550 \le W < A \le 1600$, $H \ge 0$, $1 \le N \le 255$) atomically before mutating \texttt{alarm\_sm\_t}. Verified over 1,500,000 ASan+UBSan fuzzed frames with zero faults.
+    \item \textbf{Hostile / Malformed Modbus RTU Traffic \& Unsafe Threshold Writes:} Short ($<4$\,B), bad-CRC (counted in \texttt{IR8}), and non-matching frames are silently dropped; \texttt{uint32\_t} address-addition prevents \texttt{uint16\_t} wrap-around; \texttt{FC16} validates \texttt{byte\_count} and checks full-set limits ($0 \le W < A \le 1500$, $5 \le H \le 100$, $1 \le N \le 120$) atomically before mutating \texttt{alarm\_sm\_t}. Verified over 1,500,000 ASan+UBSan fuzzed frames with zero faults.
 \end{enumerate}
 
 \subsection{One Failure Mode Not Guarded Against}
