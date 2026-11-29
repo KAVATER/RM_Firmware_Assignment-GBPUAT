@@ -799,12 +799,21 @@ void test_alarm_sm_fault_enters_sensor_fault(void)
     }
     TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
 
-    /* Fault immediately transitions to SENSOR_FAULT */
+    /* Fault immediately transitions WARNING -> SENSOR_FAULT */
     TEST_ASSERT_TRUE(alarm_sm_update(&sm, 0, true, false));
     TEST_ASSERT_EQUAL_INT(ALARM_SENSOR_FAULT, alarm_sm_state(&sm));
 
     /* While fault stays active, no transition */
     TEST_ASSERT_FALSE(alarm_sm_update(&sm, 0, true, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_SENSOR_FAULT, alarm_sm_state(&sm));
+
+    /* Also verify ALARM -> SENSOR_FAULT immediately */
+    alarm_sm_init(&sm);
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES; i++) {
+        alarm_sm_update(&sm, ALARM_DEFAULT_A_DECI_C * 10, false, false);
+    }
+    TEST_ASSERT_EQUAL_INT(ALARM_ALARM, alarm_sm_state(&sm));
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, 0, true, false));
     TEST_ASSERT_EQUAL_INT(ALARM_SENSOR_FAULT, alarm_sm_state(&sm));
 }
 
@@ -959,9 +968,20 @@ static uint16_t read_be16(const uint8_t *p)
 
 void test_modbus_crc16_and_drops(void)
 {
-    /* Known frame from data/modbus_requests.csv: 11 04 00 00 00 09 -> CRC 32 9C (0x9C32 LE) */
+    /* Standard Modbus CRC-16 check vector: ASCII "123456789" -> 0x4B37 */
+    static const uint8_t ascii_123456789[9] = {
+        '1', '2', '3', '4', '5', '6', '7', '8', '9'
+    };
+    /* Known frames from data/modbus_requests.csv: */
     static const uint8_t valid_req[8] = {
         0x11U, 0x04U, 0x00U, 0x00U, 0x00U, 0x09U, 0x32U, 0x9CU
+    };
+    static const uint8_t valid_fc03[8] = {
+        0x11U, 0x03U, 0x00U, 0x00U, 0x00U, 0x04U, 0x46U, 0x99U
+    };
+    static const uint8_t valid_fc16[13] = {
+        0x11U, 0x10U, 0x00U, 0x00U, 0x00U, 0x02U, 0x04U,
+        0x02U, 0xBCU, 0x03U, 0x84U, 0x67U, 0xA0U
     };
     static const uint8_t bad_crc_req[8] = {
         0x11U, 0x04U, 0x00U, 0x00U, 0x00U, 0x09U, 0x12U, 0x34U
@@ -974,7 +994,11 @@ void test_modbus_crc16_and_drops(void)
     uint8_t tx[MODBUS_BUF_SIZE];
     uint16_t tx_len;
 
+    TEST_ASSERT_EQUAL_HEX16(0x4B37U, modbus_crc16(ascii_123456789, 9U));
     TEST_ASSERT_EQUAL_HEX16(0x9C32U, modbus_crc16(valid_req, 6U));
+    TEST_ASSERT_EQUAL_HEX16(0x9946U, modbus_crc16(valid_fc03, 6U));
+    TEST_ASSERT_EQUAL_HEX16(0xA067U, modbus_crc16(valid_fc16, 11U));
+    TEST_ASSERT_EQUAL_HEX16(0xFFFFU, modbus_crc16(ascii_123456789, 0U));
 
     app_init(&app);
     /* Bad CRC -> silent drop */
@@ -1169,6 +1193,91 @@ void test_modbus_exceptions_01_02_03(void)
     TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
     TEST_ASSERT_EQUAL_HEX8(0x86U, tx[1]);
     TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+
+    /* FC03 out-of-range (start=2, qty=3 -> 5 > HR_COUNT=4) -> ex 0x02 */
+    {
+        static const uint8_t fc03_oob[8] = {
+            0x11U, 0x03U, 0x00U, 0x02U, 0x00U, 0x03U, 0xA6U, 0x9BU
+        };
+        tx_len = modbus_process_frame(&app.modbus, &app, fc03_oob, 8U, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x83U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_ADDR, tx[2]);
+    }
+
+    /* FC03 qty=0 -> ex 0x03 */
+    {
+        static const uint8_t fc03_qty0_p[6] = { 0x11U, 0x03U, 0x00U, 0x00U, 0x00U, 0x00U };
+        rx_len = build_mb_frame_with_crc(custom_rx, fc03_qty0_p, 6U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x83U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+    }
+
+    /* FC03 / FC04 malformed length (5 bytes, valid CRC) -> ex 0x03 */
+    {
+        static const uint8_t fc03_badlen_p[5] = { 0x11U, 0x03U, 0x00U, 0x00U, 0x00U };
+        rx_len = build_mb_frame_with_crc(custom_rx, fc03_badlen_p, 5U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x83U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+    }
+
+    /* FC06 out-of-range reg_addr=4 -> ex 0x02 */
+    {
+        static const uint8_t fc06_oob_p[6] = { 0x11U, 0x06U, 0x00U, 0x04U, 0x00U, 0x01U };
+        rx_len = build_mb_frame_with_crc(custom_rx, fc06_oob_p, 6U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x86U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_ADDR, tx[2]);
+    }
+
+    /* FC06 bad length & negative hysteresis H=-1 -> ex 0x03 */
+    {
+        static const uint8_t fc06_badlen_p[5] = { 0x11U, 0x06U, 0x00U, 0x00U, 0x00U };
+        static const uint8_t fc06_neg_h_p[6]  = { 0x11U, 0x06U, 0x00U, 0x02U, 0xFFU, 0xFFU };
+        rx_len = build_mb_frame_with_crc(custom_rx, fc06_badlen_p, 5U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x86U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+
+        rx_len = build_mb_frame_with_crc(custom_rx, fc06_neg_h_p, 6U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x86U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+    }
+
+    /* FC16 short frame (< 9 bytes), qty=0, and invalid thresholds (W >= A) -> ex 0x03 */
+    {
+        static const uint8_t fc16_short_p[6] = { 0x11U, 0x10U, 0x00U, 0x00U, 0x00U, 0x01U };
+        static const uint8_t fc16_qty0_p[7]  = { 0x11U, 0x10U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+        static const uint8_t fc16_bad_wa[11] = {
+            0x11U, 0x10U, 0x00U, 0x00U, 0x00U, 0x02U, 0x04U,
+            0x03U, 0xE8U, 0x03U, 0x84U /* W=1000 >= A=900 */
+        };
+        rx_len = build_mb_frame_with_crc(custom_rx, fc16_short_p, 6U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x90U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+
+        rx_len = build_mb_frame_with_crc(custom_rx, fc16_qty0_p, 7U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x90U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+
+        rx_len = build_mb_frame_with_crc(custom_rx, fc16_bad_wa, 11U);
+        tx_len = modbus_process_frame(&app.modbus, &app, custom_rx, rx_len, tx, sizeof(tx));
+        TEST_ASSERT_EQUAL_UINT16(5U, tx_len);
+        TEST_ASSERT_EQUAL_HEX8(0x90U, tx[1]);
+        TEST_ASSERT_EQUAL_HEX8(MODBUS_EX_ILLEGAL_VAL, tx[2]);
+    }
 }
 
 void test_modbus_app_poll_end_to_end(void)
