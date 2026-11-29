@@ -48,9 +48,10 @@ make
 make HOST_CC=clang
 ```
 
-This builds both:
+This builds:
 - `./rm_firmware` — the host simulation binary
 - `./run_tests` — the Unity unit test runner
+- `./pd_analyzer` — the partial-discharge (`S1`) CSV processor
 
 *(Alternative using CMake with either compiler: `cmake -B build && cmake --build build` or `CC=clang cmake -B build && cmake --build build`.)*
 
@@ -63,7 +64,7 @@ make test
 ```
 *(Or with `clang`: `make HOST_CC=clang test`)*
 
-Runs all **33 Unity tests** covering the ring buffer (empty, full, wrap-around), timestamp validation, sensor fault detection/recovery (`OPEN`/`SHORT` 3-sample confirm, `STUCK` 300-sample confirm + changed-value clear), median-of-5 spike rejection, PT100 conversion at known points, IIR smoothing, every alarm state transition (exact sample verification), CRC-16 test vectors, and every Modbus exception path (`0x01`, `0x02`, `0x03`).
+Runs all **35 Unity tests** covering the ring buffer (empty, full, wrap-around), timestamp validation, sensor fault detection/recovery (`OPEN`/`SHORT` 3-sample confirm, `STUCK` 300-sample confirm + changed-value clear), median-of-5 spike rejection, PT100 conversion at known points, IIR smoothing, every alarm state transition (exact sample verification), CRC-16 test vectors, every Modbus exception path (`0x01`, `0x02`, `0x03`), and partial-discharge cycle/histogram processing (`S1`).
 
 ---
 
@@ -86,7 +87,19 @@ You can also pass custom CSV paths:
 
 ---
 
-### 4. Run the Modbus Fuzzer (ASan + UBSan, 1.5M Frames)
+### 4. Run the Partial-Discharge Channel (`S1`)
+
+```bash
+make pd
+```
+
+Processes [data/pd_capture.csv](data/pd_capture.csv) (100 cycles × 256 samples at 12,800 S/s) and generates `pd_features.csv` (`cycle,baseline,pulse_count,max_amp,mean_amp`) and `pd_histogram.csv` (`bin,pulses` for 16 × 22.5° phase bins).
+
+**Pattern & Interference Summary:** Across the 100 power cycles, the phase histogram shows two nearly symmetric phase-resolved partial discharge (PRPD) clusters concentrated in the positive rising quadrant (`22.5°–90°`, bins 1–3 peaking in bin 2 with 69 pulses) and the negative rising quadrant (`202.5°–270°`, bins 9–11 peaking in bin 10 with 74 pulses), which is characteristic of internal void/cavity discharge in solid insulation where ionization occurs on the rising voltage slope of both half-cycles. In contrast, the 21 pulses in bin 6 (`135.0°`, occurring in cycle 19 and consecutively across cycles 60–79) are **not discharge at all**: every one lands on exact sample index `96` (`0` phase jitter) with nearly uniform amplitude (`400–526` counts), indicating synchronous external switching / gate-trigger interference rather than stochastic PD; similarly, the 6 isolated single-cycle impulses scattered in bins 4, 5, 7, 8, 12, and 13 reflect non-repeating external EMI spikes.
+
+---
+
+### 5. Run the Modbus Fuzzer (ASan + UBSan, 1.5M Frames)
 
 ```bash
 make fuzz
@@ -97,7 +110,7 @@ Compiles `test/fuzz_modbus.c` with `-fsanitize=address,undefined` and runs **1,5
 
 ---
 
-### 5. Cross-Compile for STM32 NUCLEO-F401RE (Optional)
+### 6. Cross-Compile for STM32 NUCLEO-F401RE (Optional)
 
 ```bash
 make stm32
@@ -120,7 +133,7 @@ Produces `build/rm_firmware.elf`, `build/rm_firmware.bin`, `build/rm_firmware.he
 | `IR5` | Processed sample count | `uint16_t` (low 16 bits) |
 | `IR6` | Rejected sample count | `uint16_t` (low 16 bits) |
 | `IR7` | Fault-blocked sample count | `uint16_t` (low 16 bits) |
-| `IR8` | Ring buffer drop count | `uint16_t` (low 16 bits) |
+| `IR8` | Bad CRC frame count | `uint16_t` (low 16 bits) |
 
 ### Holding Registers (`FC03` / `FC06` / `FC16`, Read/Write)
 | Register | Description | Default | Units |

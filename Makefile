@@ -4,6 +4,7 @@
 
 TARGET = rm_firmware
 TEST_TARGET = run_tests
+PD_TARGET = pd_analyzer
 BUILD_DIR = build
 
 # Host C99 Toolchain
@@ -32,6 +33,7 @@ HOST_TEST_SOURCES = \
 	src/pt100.c \
 	src/alarm_sm.c \
 	src/modbus_ctx.c \
+	src/pd_proc.c \
 	hal/hal_wsl_mock.c
 
 # ARM GCC Toolchain (STM32CubeF4 NUCLEO-F401RE)
@@ -95,9 +97,9 @@ STM32_OBJECTS = $(STM32_APP_OBJS) $(STM32_CUBE_OBJS) $(STM32_ASM_OBJS)
 vpath %.c $(sort $(dir $(STM32_APP_SOURCES) $(STM32_CUBE_SOURCES)))
 vpath %.s $(sort $(dir $(ASM_SOURCES)))
 
-.PHONY: all test fuzz stm32 clean
+.PHONY: all test pd fuzz stm32 clean
 
-all: $(TARGET) $(TEST_TARGET)
+all: $(TARGET) $(TEST_TARGET) $(PD_TARGET)
 
 $(TARGET): $(HOST_FW_SOURCES)
 	$(HOST_CC) $(HOST_CFLAGS) $(HOST_FW_SOURCES) -o $@
@@ -105,8 +107,14 @@ $(TARGET): $(HOST_FW_SOURCES)
 $(TEST_TARGET): $(HOST_TEST_SOURCES)
 	$(HOST_CC) $(HOST_CFLAGS) -Itest/unity $(HOST_TEST_SOURCES) -o $@
 
+$(PD_TARGET): tools/pd_cli.c src/pd_proc.c
+	$(HOST_CC) $(HOST_CFLAGS) tools/pd_cli.c src/pd_proc.c -o $@
+
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
+
+pd: $(PD_TARGET)
+	./$(PD_TARGET)
 
 fuzz:
 	mkdir -p $(BUILD_DIR)
@@ -146,4 +154,4 @@ $(BUILD_DIR)/stm32:
 	mkdir -p $@
 
 clean:
-	rm -rf $(BUILD_DIR) $(TARGET) $(TEST_TARGET)
+	rm -rf $(BUILD_DIR) $(TARGET) $(TEST_TARGET) $(PD_TARGET)

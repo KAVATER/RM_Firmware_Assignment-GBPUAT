@@ -12,6 +12,7 @@
 #include "pt100.h"
 #include "alarm_sm.h"
 #include "modbus_ctx.h"
+#include "pd_proc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1062,6 +1063,14 @@ void test_modbus_crc16_and_drops(void)
     static const uint8_t ascii_123456789[9] = {
         '1', '2', '3', '4', '5', '6', '7', '8', '9'
     };
+    /* Spec vector: 01 03 00 00 00 0A -> CRC bytes C5 CD (0xCDC5) */
+    static const uint8_t spec_vec[6] = {
+        0x01U, 0x03U, 0x00U, 0x00U, 0x00U, 0x0AU
+    };
+    static const uint8_t read_ir8_payload[6] = {
+        0x11U, 0x04U, 0x00U, 0x08U, 0x00U, 0x01U
+    };
+    uint8_t read_ir8_req[8];
     /* Known frames from data/modbus_requests.csv: */
     static const uint8_t valid_req[8] = {
         0x11U, 0x04U, 0x00U, 0x00U, 0x00U, 0x09U, 0x32U, 0x9CU
@@ -1085,6 +1094,7 @@ void test_modbus_crc16_and_drops(void)
     uint16_t tx_len;
 
     TEST_ASSERT_EQUAL_HEX16(0x4B37U, modbus_crc16(ascii_123456789, 9U));
+    TEST_ASSERT_EQUAL_HEX16(0xCDC5U, modbus_crc16(spec_vec, 6U));
     TEST_ASSERT_EQUAL_HEX16(0x9C32U, modbus_crc16(valid_req, 6U));
     TEST_ASSERT_EQUAL_HEX16(0x9946U, modbus_crc16(valid_fc03, 6U));
     TEST_ASSERT_EQUAL_HEX16(0xA067U, modbus_crc16(valid_fc16, 11U));
@@ -1101,6 +1111,13 @@ void test_modbus_crc16_and_drops(void)
     tx_len = modbus_process_frame(&app.modbus, &app, short_req, 3U, tx, sizeof(tx));
     TEST_ASSERT_EQUAL_UINT16(0U, tx_len);
     TEST_ASSERT_EQUAL_UINT32(3U, app.modbus.req_drop_count);
+    TEST_ASSERT_EQUAL_UINT32(1U, app.modbus.crc_err_count);
+
+    /* Read IR8 via FC04 -> must report 1 (bad CRC count only) */
+    (void)build_mb_frame_with_crc(read_ir8_req, read_ir8_payload, 6U);
+    tx_len = modbus_process_frame(&app.modbus, &app, read_ir8_req, 8U, tx, sizeof(tx));
+    TEST_ASSERT_EQUAL_UINT16(7U, tx_len);
+    TEST_ASSERT_EQUAL_UINT16(1U, read_be16(&tx[3]));
 }
 
 void test_modbus_fc03_read_holding_and_fc04_read_input(void)
@@ -1421,6 +1438,74 @@ void test_modbus_app_poll_end_to_end(void)
     (void)remove("modbus_responses.csv");
 }
 
+/* ================================================================== */
+/*  Partial-Discharge (S1) tests                                       */
+/* ================================================================== */
+
+void test_pd_proc_baseline_threshold_and_empty(void)
+{
+    uint16_t samples[PD_CYCLE_SAMPLES];
+    uint32_t bins[PD_NUM_BINS];
+    pd_cycle_features_t feat;
+    uint16_t i;
+
+    for (i = 0U; i < PD_NUM_BINS; i++) {
+        bins[i] = 0U;
+    }
+
+    /* Values 100..355: sorted[127] (128th smallest) = 227 */
+    for (i = 0U; i < PD_CYCLE_SAMPLES; i++) {
+        samples[i] = (uint16_t)(355U - i);
+    }
+    /* Clamp top sample to <= baseline + 150 (= 377) -> 0 pulses */
+    for (i = 0U; i < PD_CYCLE_SAMPLES; i++) {
+        if (samples[i] > (uint16_t)(227U + 150U)) {
+            samples[i] = (uint16_t)(227U + 150U);
+        }
+    }
+
+    TEST_ASSERT_TRUE(pd_process_cycle(samples, 3U, &feat, bins));
+    TEST_ASSERT_EQUAL_UINT16(3U,   feat.cycle);
+    TEST_ASSERT_EQUAL_UINT16(227U, feat.baseline);
+    TEST_ASSERT_EQUAL_UINT16(0U,   feat.pulse_count);
+    TEST_ASSERT_EQUAL_UINT16(0U,   feat.max_amp);
+    TEST_ASSERT_EQUAL_UINT16(0U,   feat.mean_amp);
+}
+
+void test_pd_proc_pulses_phase_tiebreak_and_mean_floor(void)
+{
+    uint16_t samples[PD_CYCLE_SAMPLES];
+    uint32_t bins[PD_NUM_BINS];
+    pd_cycle_features_t feat;
+    uint16_t i;
+
+    for (i = 0U; i < PD_NUM_BINS; i++) {
+        bins[i] = 0U;
+    }
+    for (i = 0U; i < PD_CYCLE_SAMPLES; i++) {
+        samples[i] = 200U;
+    }
+
+    /* Pulse 1: pos 31 (bin 1) has flat peak 500 across 31 & 32 (bin 2).
+     * First maximum is at 31 -> bin 1 (NOT bin 2). amp = 500 - 200 = 300. */
+    samples[30] = 360U;
+    samples[31] = 500U;
+    samples[32] = 500U;
+
+    /* Pulse 2: pos 96 (bin 6), amp = 351 - 200 = 151.
+     * sum_amp = 451 -> mean_amp = 451 / 2 = 225 (rounded down). */
+    samples[96] = 351U;
+
+    TEST_ASSERT_TRUE(pd_process_cycle(samples, 7U, &feat, bins));
+    TEST_ASSERT_EQUAL_UINT16(200U, feat.baseline);
+    TEST_ASSERT_EQUAL_UINT16(2U,   feat.pulse_count);
+    TEST_ASSERT_EQUAL_UINT16(300U, feat.max_amp);
+    TEST_ASSERT_EQUAL_UINT16(225U, feat.mean_amp);
+    TEST_ASSERT_EQUAL_UINT32(1U,   bins[1]);
+    TEST_ASSERT_EQUAL_UINT32(0U,   bins[2]);
+    TEST_ASSERT_EQUAL_UINT32(1U,   bins[6]);
+}
+
 void run_rm_core_tests(void)
 {
     RUN_TEST(test_sample_ring_push_pop_and_wrap);
@@ -1458,4 +1543,7 @@ void run_rm_core_tests(void)
     RUN_TEST(test_modbus_fc06_fc16_and_broadcast);
     RUN_TEST(test_modbus_exceptions_01_02_03);
     RUN_TEST(test_modbus_app_poll_end_to_end);
+    /* Partial-discharge (S1) tests */
+    RUN_TEST(test_pd_proc_baseline_threshold_and_empty);
+    RUN_TEST(test_pd_proc_pulses_phase_tiebreak_and_mean_floor);
 }

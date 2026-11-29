@@ -24,7 +24,7 @@
  *   IR5 : Processed sample count (low 16 bits)
  *   IR6 : Rejected sample count  (low 16 bits)
  *   IR7 : Fault-blocked count    (low 16 bits)
- *   IR8 : Ring buffer drop count (low 16 bits)
+ *   IR8 : Bad CRC frame count    (low 16 bits)
  */
 #ifndef MODBUS_CTX_H
 #define MODBUS_CTX_H
@@ -59,6 +59,7 @@ typedef struct {
     uint32_t req_ok_count;
     uint32_t req_err_count;
     uint32_t req_drop_count;
+    uint32_t crc_err_count;
 } modbus_ctx_t;
 
 void modbus_init(modbus_ctx_t *mb);

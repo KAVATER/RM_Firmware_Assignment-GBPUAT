@@ -97,7 +97,7 @@ static uint16_t read_input_reg(const app_ctx_t *app, uint16_t idx)
     case 7U:
         return (uint16_t)(app->fault_active_count & 0xFFFFU);
     case 8U:
-        return (uint16_t)(app->ring.drop_count & 0xFFFFU);
+        return (uint16_t)(app->modbus.crc_err_count & 0xFFFFU);
     default:
         return 0U;
     }
@@ -161,6 +161,7 @@ void modbus_init(modbus_ctx_t *mb)
     mb->req_ok_count   = 0U;
     mb->req_err_count  = 0U;
     mb->req_drop_count = 0U;
+    mb->crc_err_count  = 0U;
 }
 
 uint16_t modbus_crc16(const uint8_t *data, uint16_t len)
@@ -213,6 +214,7 @@ uint16_t modbus_process_frame(modbus_ctx_t *mb,
                         ((uint16_t)rx_buf[rx_len - 1U] << 8U));
     calc_crc = modbus_crc16(rx_buf, (uint16_t)(rx_len - 2U));
     if (rx_crc != calc_crc) {
+        mb->crc_err_count++;
         mb->req_drop_count++;
         return 0U;
     }

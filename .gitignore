@@ -2,6 +2,7 @@
 build/
 rm_firmware
 run_tests
+pd_analyzer
 *.o
 *.su
 *.elf

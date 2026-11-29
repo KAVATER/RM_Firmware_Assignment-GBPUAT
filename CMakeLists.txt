@@ -32,9 +32,16 @@ add_executable(run_tests
     src/pt100.c
     src/alarm_sm.c
     src/modbus_ctx.c
+    src/pd_proc.c
     hal/hal_wsl_mock.c
 )
 target_include_directories(run_tests PRIVATE inc test/unity)
+
+add_executable(pd_analyzer
+    tools/pd_cli.c
+    src/pd_proc.c
+)
+target_include_directories(pd_analyzer PRIVATE inc)
 
 enable_testing()
 add_test(NAME rm_core_tests COMMAND run_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
