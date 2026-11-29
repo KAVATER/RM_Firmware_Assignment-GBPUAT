@@ -7,6 +7,9 @@
 #include "sample_ring.h"
 #include "fault_det.h"
 #include "median_filter.h"
+#include "pt100.h"
+
+#define APP_TEMPERATURE_INVALID INT32_MIN
 
 typedef struct {
     sample_ring_t  ring;
@@ -19,6 +22,7 @@ typedef struct {
     median_filter_t median_filt;       /* median-of-5 spike filter            */
     bool           filter_primed;      /* true once 5 in-range samples loaded */
     uint16_t       last_median;        /* last valid median (or 0x8000)       */
+    int32_t        last_temperature_centi_c; /* 0.01 C, or APP_TEMPERATURE_INVALID */
     /* Forward declarations / state structs for your core modules:
      * alarm_sm_t     alarm;
      * modbus_ctx_t   modbus;

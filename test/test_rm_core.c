@@ -9,6 +9,7 @@
 #include "hal_gpio.h"
 #include "fault_det.h"
 #include "median_filter.h"
+#include "pt100.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -526,6 +527,57 @@ void test_median_filter_reset_on_fault_clear(void)
     (void)remove("modbus_responses.csv");
 }
 
+void test_pt100_counts_to_centi_c(void)
+{
+    int32_t temperature = APP_TEMPERATURE_INVALID;
+
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(219U, &temperature));
+    TEST_ASSERT_INT32_WITHIN(5, -3998, temperature);
+
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1023U, &temperature));
+    TEST_ASSERT_INT32_WITHIN(5, -4, temperature);
+
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1024U, &temperature));
+    TEST_ASSERT_INT32_WITHIN(5, 1, temperature);
+
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(3021U, &temperature));
+    TEST_ASSERT_INT32_WITHIN(5, 10135, temperature);
+
+    TEST_ASSERT_TRUE(pt100_counts_to_centi_c(3959U, &temperature));
+    TEST_ASSERT_INT32_WITHIN(5, 15005, temperature);
+
+    temperature = 1234;
+    TEST_ASSERT_FALSE(pt100_counts_to_centi_c(4096U, &temperature));
+    TEST_ASSERT_EQUAL_INT32(1234, temperature);
+    TEST_ASSERT_FALSE(pt100_counts_to_centi_c(1024U, NULL));
+}
+
+void test_app_pt100_conversion_waits_for_median(void)
+{
+    app_ctx_t app;
+    uint8_t i;
+
+    app_init(&app);
+    TEST_ASSERT_EQUAL_INT32(APP_TEMPERATURE_INVALID, app.last_temperature_centi_c);
+
+    for (i = 0U; i < MEDIAN_WIN - 1U; i++) {
+        TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, (int32_t)i + 1, 1024U));
+        TEST_ASSERT_TRUE(app_step_one_sample(&app));
+        TEST_ASSERT_EQUAL_INT32(APP_TEMPERATURE_INVALID,
+                                app.last_temperature_centi_c);
+    }
+
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, 5, 1024U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_TRUE(app.filter_primed);
+    TEST_ASSERT_EQUAL_INT32(1, app.last_temperature_centi_c);
+
+    TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, 6, 4095U));
+    TEST_ASSERT_TRUE(app_step_one_sample(&app));
+    TEST_ASSERT_EQUAL_INT32(APP_TEMPERATURE_INVALID,
+                            app.last_temperature_centi_c);
+}
+
 void run_rm_core_tests(void)
 {
     RUN_TEST(test_sample_ring_push_pop_and_wrap);
@@ -540,4 +592,6 @@ void run_rm_core_tests(void)
     RUN_TEST(test_median_filter_two_spike_rejection);
     RUN_TEST(test_median_filter_slides_correctly);
     RUN_TEST(test_median_filter_reset_on_fault_clear);
+    RUN_TEST(test_pt100_counts_to_centi_c);
+    RUN_TEST(test_app_pt100_conversion_waits_for_median);
 }

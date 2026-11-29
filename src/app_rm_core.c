@@ -62,6 +62,7 @@ void app_init(app_ctx_t *app)
     app->fault_active_count = 0U;
     app->filter_primed     = false;
     app->last_median       = 0x8000U;
+    app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
 }
 
 bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
@@ -119,6 +120,7 @@ bool app_step_one_sample(app_ctx_t *app)
             hal_log_event(s.t_s, fault_det_type_str(cur),
                           "HEALTHY", fault_det_type_str(cur), "");
         }
+        app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
         app->fault_active_count++;
         return true;   /* does NOT enter filter */
     }
@@ -130,6 +132,7 @@ bool app_step_one_sample(app_ctx_t *app)
         median_filter_reset(&app->median_filt);
         app->filter_primed = false;
         app->last_median   = 0x8000U;
+        app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
     }
 
     /* -------- Stage 3: Median-of-5 spike filter ----------------------- */
@@ -137,7 +140,15 @@ bool app_step_one_sample(app_ctx_t *app)
                                              s.adc_counts, &median);
     app->last_median   = app->filter_primed ? median : 0x8000U;
 
-    /* -------- Stage 4+: PT100 conversion, smooth, alarm (future steps)- */
+    /* -------- Stage 4: PT100 / IEC 60751 conversion ------------------ */
+    app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
+    if (app->filter_primed) {
+        if (!pt100_counts_to_centi_c(median, &app->last_temperature_centi_c)) {
+            app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
+            u32_to_str((uint32_t)median, val_buf, sizeof(val_buf));
+            hal_log_event(s.t_s, "PT100_CONVERSION_ERROR", "", "", val_buf);
+        }
+    }
 
     app->processed_count++;
     return true;
