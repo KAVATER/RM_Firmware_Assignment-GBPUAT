@@ -95,7 +95,7 @@ STM32_OBJECTS = $(STM32_APP_OBJS) $(STM32_CUBE_OBJS) $(STM32_ASM_OBJS)
 vpath %.c $(sort $(dir $(STM32_APP_SOURCES) $(STM32_CUBE_SOURCES)))
 vpath %.s $(sort $(dir $(ASM_SOURCES)))
 
-.PHONY: all test stm32 clean
+.PHONY: all test fuzz stm32 clean
 
 all: $(TARGET) $(TEST_TARGET)
 
@@ -107,6 +107,13 @@ $(TEST_TARGET): $(HOST_TEST_SOURCES)
 
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
+
+fuzz:
+	mkdir -p $(BUILD_DIR)
+	$(HOST_CC) -std=c99 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iinc \
+		test/fuzz_modbus.c src/app_rm_core.c src/sample_ring.c src/fault_det.c src/median_filter.c \
+		src/pt100.c src/alarm_sm.c src/modbus_ctx.c hal/hal_wsl_mock.c -o $(BUILD_DIR)/fuzz_modbus
+	./$(BUILD_DIR)/fuzz_modbus
 
 stm32: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).bin $(BUILD_DIR)/$(TARGET).hex
 
