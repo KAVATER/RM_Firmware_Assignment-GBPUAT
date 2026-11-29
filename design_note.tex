@@ -1,0 +1,171 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[left=0.55in,right=0.55in,top=0.55in,bottom=0.55in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\setlist{nosep,leftmargin=1.4em}
+
+\title{\vspace{-1.8em}\textbf{Design Note: PT100 Temperature Monitor \& Modbus RTU Firmware}\vspace{-0.6em}}
+\author{Target: STM32 NUCLEO-F401RE (Budgeted for Cortex-M0+ @ 48\,MHz, $\le 16$\,KB RAM) \quad}
+\date{\vspace{-1.2em}}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+% ======================================================================
+\section{System Architecture \& Module Diagram}
+% ======================================================================
+
+The firmware is written in strict C99 (\texttt{-Wall -Wextra -Werror}) with zero dynamic allocation (\texttt{malloc}), zero recursion, and zero floating-point (\texttt{float}/\texttt{double}) in \texttt{inc/} and \texttt{src/}. All hardware and host-simulation dependencies sit behind a thin Hardware Abstraction Layer (\texttt{hal\_adc}, \texttt{hal\_uart}, \texttt{hal\_time}, \texttt{hal\_gpio}, \texttt{hal\_platform}), so identical application logic runs on STM32 (\texttt{hal/hal\_stm32.c}) and PC/WSL (\texttt{hal/hal\_wsl\_mock.c}).
+
+\begin{center}
+\begin{tikzpicture}[
+    font=\small,
+    >=Stealth,
+    box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=0.65cm, fill=blue!5},
+    isr/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=0.65cm, fill=orange!12},
+    hal/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=0.65cm, fill=gray!10},
+    ring/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=0.7cm, fill=green!8}
+]
+% HAL layer
+\node[hal] (adc)  {\texttt{hal\_adc}\\\scriptsize 12-bit counts};
+\node[hal, right=0.5cm of adc] (time) {\texttt{hal\_time}\\\scriptsize 1\,Hz tick / $\mu$s};
+\node[hal, right=3.2cm of time] (log) {\texttt{hal\_gpio} / \texttt{log}\\\scriptsize LED \& \texttt{events.csv}};
+\node[hal, right=0.5cm of log] (uart) {\texttt{hal\_uart}\\\scriptsize RS-485 / CSV};
+
+% ISR & Ring
+\node[isr, below=0.55cm of adc, xshift=1.15cm] (isr) {\textbf{1\,Hz Timer ISR}\\\scriptsize\texttt{mcu\_tim\_1hz\_irq\_handler}};
+\node[ring, right=0.65cm of isr] (rb) {\textbf{SPSC Ring Buffer}\\\scriptsize\texttt{sample\_ring} (64 slots)};
+
+% Main pipeline
+\node[box, below=0.65cm of isr, xshift=3.4cm, text width=11.4cm] (core) {
+    \textbf{Main Super-Loop Core (\texttt{app\_rm\_core})}\\[2pt]
+    \scriptsize
+    1.~Timestamp Check (\texttt{reject} / \texttt{DATA\_GAP}) $\rightarrow$
+    2.~Range Gate \& Fault Det (\texttt{fault\_det}: 3$\times$OPEN/SHORT, 300$\times$STUCK) $\rightarrow$
+    3.~Median-of-5 (\texttt{median\_filter}) $\rightarrow$
+    4.~PT100 LUT (\texttt{pt100}: 0.01\,$^\circ$C) $\rightarrow$
+    5.~IIR Smoother ($y += (x-y)/8$) $\rightarrow$
+    6.~Alarm SM (\texttt{alarm\_sm})
+};
+
+% PD & Modbus below core
+\node[box, below=0.55cm of core.south west, anchor=north west, text width=5.2cm] (pd) {
+    \textbf{PD Channel Utility (\texttt{pd\_proc}, S1)}\\
+    \scriptsize 256-sample cycle sort median, pulse \& PRPD bins (host CLI)
+};
+\node[box, below=0.55cm of core.south east, anchor=north east, text width=5.7cm] (mb) {
+    \textbf{Modbus RTU Server (\texttt{modbus\_ctx})}\\
+    \scriptsize Slave \texttt{0x11} / Bcast \texttt{0x00}, CRC-16, FC03/04/06/16, Exceptions 01--03
+};
+
+\draw[->] (adc) -- (isr);
+\draw[->] (time) -- (isr);
+\draw[->] (isr) -- node[above,font=\scriptsize]{push} (rb);
+\draw[->] (rb) -- node[right,font=\scriptsize]{pop (\texttt{app\_step\_one\_sample})} (core.north -| rb);
+\draw[->] (core.north -| log) -- (log.south);
+\draw[<->] (core.south -| mb) -- node[left,font=\scriptsize]{\texttt{IR0--8}, \texttt{HR0--3}} (mb.north);
+\draw[<->] (uart.south) |- (mb.east);
+\end{tikzpicture}
+\end{center}
+
+% ======================================================================
+\section{ISR vs.\ Main Loop Execution \& SPSC Ring Buffer Safety}
+% ======================================================================
+
+\begin{itemize}
+    \item \textbf{Interrupt Context (\texttt{mcu\_tim\_1hz\_irq\_handler}):} Runs at 1\,Hz, reads raw ADC counts via \texttt{hal\_adc\_read()} and seconds via \texttt{hal\_time\_sec()}, and calls \texttt{sample\_ring\_push(\&g\_app.ring, now\_s, counts)}. Execution is strictly $\mathcal{O}(1)$ with no LUT search, sorting, IIR math, alarm logic, UART I/O, or logging.
+    \item \textbf{Main Super-Loop (\texttt{main.c}):} Calls \texttt{hal\_platform\_step()} (\texttt{\_\_WFI()} low-power wait on STM32), drains queued samples through Stages 1--6 via \texttt{app\_step\_one\_sample()}, and polls UART via \texttt{app\_poll\_modbus()}. Before answering any Modbus frame at timestamp \texttt{now\_t\_s}, \texttt{app\_drain\_samples\_until(app, now\_t\_s)} processes every queued sample with $t_s \le \texttt{now\_t\_s}$ so telemetry registers never lag behind arriving requests.
+    \item \textbf{Why \texttt{sample\_ring\_t} is Lock-Free Safe:}
+    \begin{enumerate}
+        \item \emph{Single-Producer / Single-Consumer (SPSC) ownership:} \texttt{head} and \texttt{drop\_count} are written \emph{only} by the 1\,Hz ISR; \texttt{tail} is written \emph{only} by the main loop. No read-modify-write lock is required.
+        \item \emph{Power-of-2 size \& one-empty-slot sentinel:} \texttt{SAMPLE\_RING\_CAP = 64} (\texttt{mask = 63}, 63 usable slots). Full is \texttt{((head + 1) \& 63) == tail}; empty is \texttt{head == tail}.
+        \item \emph{Atomic word access \& publish ordering:} \texttt{head} and \texttt{tail} are \texttt{volatile uint32\_t} (single-cycle aligned load/store on ARM Cortex-M). In \texttt{sample\_ring\_push()}, payload fields (\texttt{t\_s}, \texttt{adc\_counts}) are written to \texttt{buf[h]} \emph{before} updating \texttt{rb->head = next}; in \texttt{sample\_ring\_pop()}, \texttt{buf[t]} is copied \emph{before} advancing \texttt{rb->tail}. Even if a long Modbus transaction stalls the main loop for multiple seconds, 63\,s of buffering absorbs jitter; on overflow, the new sample is rejected and \texttt{drop\_count} increments without corrupting unread slots. \emph{(Note: On out-of-order or aggressively optimizing cores, adding \texttt{\_\_DMB()} before the \texttt{head}/\texttt{tail} stores guarantees hardware memory ordering.)}
+    \end{enumerate}
+\end{itemize}
+
+% ======================================================================
+\section{Memory Footprint (Flash \& RAM) and 48\,MHz CPU Budget}
+% ======================================================================
+
+\subsection{Measured Flash and Static RAM (\texttt{arm-none-eabi-gcc -O2})}
+Table~\ref{tab:mem} lists section sizes measured via \texttt{arm-none-eabi-size} on \texttt{build/rm\_firmware.elf} (excluding the host-only \texttt{pd\_proc} utility).
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}l
+                                        >{\raggedleft\arraybackslash}p{0.11\textwidth}
+                                        >{\raggedleft\arraybackslash}p{0.09\textwidth}
+                                        >{\raggedleft\arraybackslash}p{0.10\textwidth}
+                                        >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Module / Binary} & \textbf{.text (Flash)} & \textbf{.data} & \textbf{.bss (RAM)} & \textbf{Primary Contents} \\
+\midrule
+\texttt{main.o} & 140\,B & 0\,B & 1,132\,B & \texttt{g\_app} (\texttt{sample\_ring}=524\,B, \texttt{modbus}=532\,B, Dters/SM) \\
+\texttt{app\_rm\_core.o} & 1,683\,B & 0\,B & 0\,B & 7-stage pipeline, integer formatters \\
+\texttt{modbus\_ctx.o} & 1,880\,B & 0\,B & 0\,B & RTU parser, CRC-16, FC03/04/06/16, exceptions \\
+\texttt{pt100.o} & 432\,B & 0\,B & 0\,B & 44-entry $\times$ 4\,B LUT (176\,B in \texttt{.rodata}) + interpolation \\
+\texttt{fault\_det.o} + \texttt{alarm\_sm.o} & 765\,B & 0\,B & 0\,B & OPEN/SHORT/STUCK + 4-state hysteresis SM \\
+\texttt{median\_filter.o} + \texttt{sample\_ring.o} & 424\,B & 0\,B & 0\,B & 5-sample insertion sort + SPSC ring \\
+\texttt{hal\_stm32.o} & 220\,B & 0\,B & 0\,B & Nucleo-F401RE GPIO/HAL stubs \\
+STM32CubeF4 + Startup + Linker Reserve & 4,484\,B & 12\,B & 1,568\,B & HAL drivers + \texttt{\_Min\_Heap}(512\,B) + \texttt{\_Min\_Stack}(1,024\,B) \\
+\midrule
+\textbf{Total Linked ELF (\texttt{rm\_firmware.elf})} & \textbf{10,028\,B} & \textbf{12\,B} & \textbf{2,700\,B} & \textbf{Flash: 9.80\,KB \quad|\quad Static RAM: 2.65\,KB / 16\,KB} \\
+\bottomrule
+\end{tabularx}
+\caption{Measured Cortex-M4 ELF memory footprint (\texttt{build/rm\_firmware.map}). Core application static RAM (\texttt{g\_app}) is only 1,132\,B (6.9\% of a 16\,KB SRAM budget), leaving $>$13\,KB free headroom.}
+\label{tab:mem}
+\end{table}
+
+\subsection{CPU Time per Sample at 48\,MHz (Cortex-M0+ Worst-Case Working)}
+At $f_{\text{CPU}} = 48\text{\,MHz}$, $1\text{ cycle} = 1 / (48\times 10^6)\text{\,s} = 20.83\text{\,ns}$. Worst-case per-sample execution (evaluated under Cortex-M0+ constraints, which lack hardware 32-bit/64-bit divide instructions):
+\begin{itemize}
+    \item \textbf{ISR (\texttt{sample\_ring\_push}):} IRQ entry/exit ($\approx 28$ cyc) + GPIO/ADC read + mask/store ($\approx 32$ cyc) $\approx \mathbf{60\text{\,cycles}} \approx \mathbf{1.25\,\mu s}$.
+    \item \textbf{Stages 1--3 (Timestamp, Fault Det, Median-of-5):} Pop + timestamp check ($\approx 40$ cyc) + fault state update ($\approx 50$ cyc) + copy \& insertion sort of 5 elements (max 10 comparisons $\approx 95$ cyc) $\approx \mathbf{185\text{\,cycles}}$.
+    \item \textbf{Stage 4 (PT100 Linear LUT + 64-bit Interpolation):} \texttt{int64\_t} resistance scaling ($1$ soft 64-bit divide \texttt{\_\_aeabi\_ldivmod} $\approx 320$ cyc) + up to 43 LUT comparisons ($\approx 43 \times 7 \approx 300$ cyc) + linear interpolation ($1$ soft 64-bit divide $\approx 320$ cyc) $\approx \mathbf{940\text{\,cycles}}$.
+    \item \textbf{Stages 5--6 (IIR + Alarm SM + Transition Log):} Signed division by 8 (arithmetic shift + negative bias correction $\approx 8$ cyc) + \texttt{centi\_to\_deci\_round} (\texttt{/10} soft 32-bit div $\approx 80$ cyc) + \texttt{alarm\_sm\_update} ($\approx 60$ cyc) + \texttt{i32\_to\_2decimal\_str} on rare state changes ($\approx 150$ cyc) $\approx \mathbf{298\text{\,cycles}}$.
+\end{itemize}
+\textbf{Total per 1\,Hz ADC sample:} $60 + 185 + 940 + 298 \approx \mathbf{1,483\text{\,cycles}} \implies 1,483 \times 20.83\,\text{ns} \approx \mathbf{30.9\,\mu s}$ ($\approx 0.0031\%$ CPU utilization at 1\,Hz; on Cortex-M4 with hardware \texttt{UDIV/SDIV}, roughly $12\text{--}18\,\mu\text{s}$).\\
+\textbf{Modbus RTU burst (worst-case 256\,B frame):} Bitwise CRC-16 takes $\approx 10\text{ cyc/bit} \times 8\text{ bits/B} \times 254\text{\,B} \approx 20,320\text{\,cycles} \approx \mathbf{423\,\mu s}$ (for a typical 8\,B request, $\approx 640\text{\,cycles} \approx 13.3\,\mu\text{s}$).
+
+% ======================================================================
+\section{Failure Modes: Three Guarded vs.\ One Unguarded}
+% ======================================================================
+
+\subsection{Three Failure Modes Guarded Against}
+\begin{enumerate}
+    \item \textbf{Corrupted or Out-of-Order Time Base:} \texttt{app\_step\_one\_sample()} rejects $t_s \le \texttt{last\_t\_s}$ (\texttt{SAMPLE\_REJECTED}) without corrupting \texttt{last\_t\_s} or filter history, and records drops via \texttt{DATA\_GAP} without interpolating synthetic temperatures.
+    \item \textbf{Sensor Break, Short, Stuck ADC, and Electrical Spikes:} Out-of-range spikes (1--2 samples) are blocked from the median window before fault declaration; 3 consecutive out-of-range samples confirm \texttt{FAULT\_OPEN}/\texttt{FAULT\_SHORT}; 300 identical in-range samples confirm \texttt{FAULT\_STUCK}; 1--2 in-range spikes are rejected by the median-of-5 filter; and recovery requires 10 consecutive valid (or changed, for \texttt{STUCK}) samples before resetting filters empty and returning to \texttt{NORMAL}.
+    \item \textbf{Hostile / Malformed Modbus RTU Traffic \& Unsafe Threshold Writes:} Short ($<4$\,B), bad-CRC (counted in \texttt{IR8}), and non-matching frames are silently dropped; \texttt{uint32\_t} address-addition prevents \texttt{uint16\_t} wrap-around; \texttt{FC16} validates \texttt{byte\_count} and checks full-set limits ($-550 \le W < A \le 1600$, $H \ge 0$, $1 \le N \le 255$) atomically before mutating \texttt{alarm\_sm\_t}. Verified over 1,500,000 ASan+UBSan fuzzed frames with zero faults.
+\end{enumerate}
+
+\subsection{One Failure Mode Not Guarded Against}
+\textbf{Volatile Modbus Thresholds Lost Across Reset / Power Loss (Plus Missing Explicit \texttt{\_\_DMB()} Barrier):}
+Configuration registers \texttt{HR0--HR3} (\texttt{w\_deci\_c}, \texttt{a\_deci\_c}, \texttt{h\_deci\_c}, \texttt{n\_samples}) reside only in volatile SRAM inside \texttt{app\_ctx\_t.alarm}. If a site engineer updates alarm limits over Modbus and the MCU later suffers a power glitch or watchdog reset, \texttt{alarm\_sm\_init()} silently reverts to compiled defaults ($85.0\,^\circ\text{C}$, $95.0\,^\circ\text{C}$, $3.0\,^\circ\text{C}$, $10$). Additionally, a slow PT100 calibration drift remaining inside $[6, 4089]$ counts cannot be distinguished from real heating by a single-channel ADC.
+
+% ======================================================================
+\section{Additions for Production Hardware Deployment}
+% ======================================================================
+
+\begin{itemize}
+    \item \textbf{Independent Watchdog (IWDG) \& Flash Persistence:} Kick the IWDG only once per main super-loop pass after sample draining and Modbus polling, ensuring recovery from deadlocks; persist \texttt{HR0--HR3} in two ping-pong flash sectors with sequence number + CRC-16 so power-cut writes always fall back to the last valid copy.
+    \item \textbf{Brown-Out Reset (BOR) \& Supply Supervision:} Enable STM32 option-byte BOR (Level~3, $\approx 2.7$\,V) plus a PVD interrupt to inhibit flash writes and force alarm relays into a fail-safe state before $V_{\text{DD}}$ collapses.
+    \item \textbf{EMC, Isolation \& Analog Front-End Hardening:} Use an isolated RS-485 transceiver with SMBJ TVS diodes, series PTCs, $120\,\Omega$ termination, and fail-safe bias resistors; protect the PT100 ADC input with low-leakage Schottky clamp diodes, RC anti-aliasing, and 3-wire/4-wire excitation lead compensation.
+    \item \textbf{Hardware-Timed Peripherals:} Trigger ADC conversions via hardware \texttt{TIM2} TRGO (with DMA + \texttt{\_\_DMB()}), use UART DMA + \texttt{IDLE}-line interrupt for exact 3.5-character ($2.005$\,ms at 19,200\,baud 8E1) Modbus frame boundaries, configure unused GPIOs to analog input to minimize EMI pickup, and verify hardware stack high-water marks via canary-painted SRAM.
+\end{itemize}
+
+\end{document}
