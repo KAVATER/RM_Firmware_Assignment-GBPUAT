@@ -23,3 +23,8 @@ Every AI-assisted change was reviewed against the specification and independentl
 2. Automated Unity unit test execution (`make test` — 35 tests, 0 failures).
 3. AddressSanitizer + UndefinedBehaviorSanitizer fuzzing (`make fuzz` — 1,500,000 Modbus frames, 0 errors).
 4. Full-dataset replay inspection (`./rm_firmware` generating `events.csv` and `modbus_responses.csv`, and `make pd` generating `stretch/S1_partial_discharge/pd_features.csv` and `pd_histogram.csv`).
+
+## Where AI Decisions Were Overruled
+
+- **Sensor Fault Rules & Modbus `IR8` Mapping:** AI initially implemented immediate 1-sample `FAULT_OPEN` / `FAULT_SHORT` confirmation without `FAULT_STUCK`, and mapped Modbus input register `IR8` to `ring.drop_count`. Checking the implementation against the specification caught both mismatches, overriding AI's choices so `fault_det` enforces 3-sample `OPEN`/`SHORT` and 300-sample `STUCK`, and `IR8` counts bad-CRC frames (`crc_err_count`).
+
