@@ -1,0 +1,42 @@
+./run_tests
+test/test_main.c:1336:test_sample_ring_push_pop_and_wrap:PASS
+test/test_main.c:1337:test_app_drain_samples_until_timestamp:PASS
+test/test_main.c:1338:test_hal_csv_replay_ordering_and_outputs:PASS
+test/test_main.c:1339:test_app_timestamp_reject_and_gap:PASS
+test/test_main.c:1340:test_fault_det_open_confirm_and_clear:PASS
+test/test_main.c:1341:test_fault_det_short_resets_clear_counter:PASS
+test/test_main.c:1342:test_range_gate_skips_filter_during_fault:PASS
+test/test_main.c:1343:test_median_filter_not_primed_until_5_samples:PASS
+test/test_main.c:1344:test_median_filter_spike_rejection:PASS
+test/test_main.c:1345:test_median_filter_two_spike_rejection:PASS
+test/test_main.c:1346:test_median_filter_slides_correctly:PASS
+test/test_main.c:1347:test_median_filter_reset_on_fault_clear:PASS
+test/test_main.c:1348:test_pt100_counts_to_centi_c:PASS
+test/test_main.c:1349:test_app_pt100_conversion_waits_for_median:PASS
+test/test_main.c:1350:test_app_iir_smoothing_and_fault_recovery:PASS
+test/test_main.c:1352:test_alarm_sm_normal_to_warning:PASS
+test/test_main.c:1353:test_alarm_sm_normal_skips_to_alarm:PASS
+test/test_main.c:1354:test_alarm_sm_warning_to_alarm:PASS
+test/test_main.c:1355:test_alarm_sm_hysteresis_clears_warning:PASS
+test/test_main.c:1356:test_alarm_sm_alarm_to_warning_not_normal:PASS
+test/test_main.c:1357:test_alarm_sm_fault_enters_sensor_fault:PASS
+test/test_main.c:1358:test_alarm_sm_fault_clear_returns_normal:PASS
+test/test_main.c:1359:test_alarm_sm_debounce_reset_on_dip:PASS
+test/test_main.c:1360:test_alarm_sm_mixed_warn_then_alarm_enters_warning:PASS
+test/test_main.c:1361:test_alarm_sm_end_to_end_pipeline:PASS
+test/test_main.c:1362:test_alarm_sm_state_str:PASS
+test/test_main.c:1364:test_modbus_crc16_and_drops:PASS
+test/test_main.c:1365:test_modbus_fc03_read_holding_and_fc04_read_input:PASS
+test/test_main.c:1366:test_modbus_fc06_fc16_and_broadcast:PASS
+test/test_main.c:1367:test_modbus_exceptions_01_02_03:PASS
+test/test_main.c:1368:test_modbus_app_poll_end_to_end:PASS
+
+-----------------------
+31 Tests 0 Failures 0 Ignored 
+OK
+mkdir -p build
+gcc -std=c99 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iinc \
+	test/fuzz_modbus.c src/app_rm_core.c src/sample_ring.c src/fault_det.c src/median_filter.c \
+	src/pt100.c src/alarm_sm.c src/modbus_ctx.c hal/hal_wsl_mock.c -o build/fuzz_modbus
+./build/fuzz_modbus
+FUZZ PASS: 1500000 frames | ok=8311 | exceptions=664431 | silent/dropped=827258
