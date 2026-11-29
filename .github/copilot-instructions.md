@@ -63,10 +63,10 @@ Completed:
 - Median-of-5 filter.
 - Sample ring buffer.
 - Existing Unity tests.
-
-Remaining:
 - Stage 4: PT100 / IEC 60751 integer conversion.
 - Stage 5: IIR smoothing.
+
+Remaining:
 - Stage 6: Alarm state machine.
 - Stage 7: Modbus RTU server.
 

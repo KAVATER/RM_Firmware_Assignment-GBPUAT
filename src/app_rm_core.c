@@ -1,5 +1,6 @@
 /* app_rm_core.c */
 #include "app_rm_core.h"
+#include "alarm_sm.h"
 #include "hal_uart.h"
 #include "hal_platform.h"
 
@@ -49,6 +50,80 @@ static void reset_iir_filter(app_ctx_t *app)
 }
 
 /* ------------------------------------------------------------------ */
+/*  Half-away-from-zero rounding: centi-degrees → deci-degrees        */
+/*  E.g.  8507 → 851,  -8507 → -851,  8505 → 851,  -8505 → -851    */
+/* ------------------------------------------------------------------ */
+static int16_t centi_to_deci_round(int32_t centi_c)
+{
+    int32_t deci;
+    if (centi_c >= 0) {
+        deci = (centi_c + 5) / 10;
+    } else {
+        deci = (centi_c - 5) / 10;
+    }
+    return (int16_t)deci;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Integer-only: centi-degrees → "XX.YY" string (e.g. 8507 → "85.07") */
+/* ------------------------------------------------------------------ */
+static void i32_to_2decimal_str(int32_t val, char *buf, size_t buf_size)
+{
+    uint32_t abs_val;
+    uint32_t whole;
+    uint32_t frac;
+    char  tmp[16];
+    size_t pos = 0U;
+    size_t i;
+
+    if (buf == NULL || buf_size < 6U) {
+        if (buf != NULL && buf_size > 0U) {
+            buf[0] = '\0';
+        }
+        return;
+    }
+
+    if (val < 0) {
+        tmp[pos++] = '-';
+        abs_val = (uint32_t)(-(val + 1)) + 1U;
+    } else {
+        abs_val = (uint32_t)val;
+    }
+
+    whole = abs_val / 100U;
+    frac  = abs_val % 100U;
+
+    /* whole part → digits */
+    {
+        char   digits[12];
+        size_t dlen = 0U;
+        uint32_t w = whole;
+
+        if (w == 0U) {
+            digits[dlen++] = '0';
+        } else {
+            while (w > 0U && dlen < sizeof(digits)) {
+                digits[dlen++] = (char)('0' + (w % 10U));
+                w /= 10U;
+            }
+        }
+        for (i = 0U; i < dlen && pos < sizeof(tmp) - 4U; i++) {
+            tmp[pos++] = digits[dlen - 1U - i];
+        }
+    }
+
+    tmp[pos++] = '.';
+    tmp[pos++] = (char)('0' + (frac / 10U));
+    tmp[pos++] = (char)('0' + (frac % 10U));
+    tmp[pos]   = '\0';
+
+    for (i = 0U; i < pos && i < buf_size - 1U; i++) {
+        buf[i] = tmp[i];
+    }
+    buf[i] = '\0';
+}
+
+/* ------------------------------------------------------------------ */
 /*  Public API                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -71,6 +146,7 @@ void app_init(app_ctx_t *app)
     app->last_median       = 0x8000U;
     app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
     reset_iir_filter(app);
+    alarm_sm_init(&app->alarm);
 }
 
 bool app_on_1hz_tick_isr(app_ctx_t *app, int32_t t_s, uint16_t raw_counts)
@@ -128,6 +204,16 @@ bool app_step_one_sample(app_ctx_t *app)
             hal_log_event(s.t_s, fault_det_type_str(cur),
                           "HEALTHY", fault_det_type_str(cur), "");
         }
+        /* Alarm SM: immediate transition to SENSOR_FAULT */
+        {
+            alarm_state_t prev_alarm = alarm_sm_state(&app->alarm);
+            if (alarm_sm_update(&app->alarm, 0, true, false)) {
+                hal_log_event(s.t_s, "STATE",
+                              alarm_sm_state_str(prev_alarm),
+                              alarm_sm_state_str(alarm_sm_state(&app->alarm)),
+                              "");
+            }
+        }
         app->last_temperature_centi_c = APP_TEMPERATURE_INVALID;
         reset_iir_filter(app);
         app->fault_active_count++;
@@ -138,6 +224,16 @@ bool app_step_one_sample(app_ctx_t *app)
     if (just_cleared) {
         hal_log_event(s.t_s, "FAULT_CLEAR",
                       fault_det_type_str(prev_fault), "HEALTHY", "");
+        /* Alarm SM: immediate return to NORMAL */
+        {
+            alarm_state_t prev_alarm = alarm_sm_state(&app->alarm);
+            if (alarm_sm_update(&app->alarm, 0, false, true)) {
+                hal_log_event(s.t_s, "STATE",
+                              alarm_sm_state_str(prev_alarm),
+                              alarm_sm_state_str(alarm_sm_state(&app->alarm)),
+                              "");
+            }
+        }
         median_filter_reset(&app->median_filt);
         app->filter_primed = false;
         app->last_median   = 0x8000U;
@@ -173,7 +269,26 @@ bool app_step_one_sample(app_ctx_t *app)
 
     if (app->iir_primed) {
         app->last_ir0 =
-            (uint16_t)(int16_t)app->last_smoothed_temperature_centi_c;
+            (uint16_t)centi_to_deci_round(
+                app->last_smoothed_temperature_centi_c);
+
+        /* -------- Stage 6: Alarm state machine ----------------------- */
+        {
+            alarm_state_t prev_alarm = alarm_sm_state(&app->alarm);
+            if (alarm_sm_update(&app->alarm,
+                                app->last_smoothed_temperature_centi_c,
+                                false, false)) {
+                char temp_str[16];
+                i32_to_2decimal_str(
+                    app->last_smoothed_temperature_centi_c,
+                    temp_str, sizeof(temp_str));
+                hal_log_event(s.t_s, "STATE",
+                              alarm_sm_state_str(prev_alarm),
+                              alarm_sm_state_str(
+                                  alarm_sm_state(&app->alarm)),
+                              temp_str);
+            }
+        }
     }
 
     app->processed_count++;

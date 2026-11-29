@@ -10,11 +10,19 @@
 #include "fault_det.h"
 #include "median_filter.h"
 #include "pt100.h"
+#include "alarm_sm.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static app_ctx_t s_test_app;
+
+/* Helper: same rounding logic as app_rm_core.c centi_to_deci_round */
+static int16_t test_centi_to_deci(int32_t cc)
+{
+    if (cc >= 0) { return (int16_t)((cc + 5) / 10); }
+    return (int16_t)((cc - 5) / 10);
+}
 
 void mcu_tim_1hz_irq_handler(void)
 {
@@ -610,7 +618,7 @@ void test_app_iir_smoothing_and_fault_recovery(void)
     TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1200U, &temperature));
     TEST_ASSERT_EQUAL_INT32(temperature,
                             app.last_smoothed_temperature_centi_c);
-    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)temperature, app.last_ir0);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)test_centi_to_deci(temperature), app.last_ir0);
 
     previous = app.last_smoothed_temperature_centi_c;
     TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1300U, &temperature));
@@ -620,7 +628,7 @@ void test_app_iir_smoothing_and_fault_recovery(void)
     TEST_ASSERT_EQUAL_UINT16(1300U, app.last_median);
     TEST_ASSERT_EQUAL_INT32(expected,
                             app.last_smoothed_temperature_centi_c);
-    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)expected, app.last_ir0);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)test_centi_to_deci(expected), app.last_ir0);
 
     previous = app.last_smoothed_temperature_centi_c;
     TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1400U, &temperature));
@@ -630,7 +638,7 @@ void test_app_iir_smoothing_and_fault_recovery(void)
     TEST_ASSERT_EQUAL_UINT16(1400U, app.last_median);
     TEST_ASSERT_EQUAL_INT32(expected,
                             app.last_smoothed_temperature_centi_c);
-    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)expected, app.last_ir0);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)test_centi_to_deci(expected), app.last_ir0);
 
     TEST_ASSERT_TRUE(app_on_1hz_tick_isr(&app, t_s++, 4095U));
     TEST_ASSERT_TRUE(app_step_one_sample(&app));
@@ -662,7 +670,271 @@ void test_app_iir_smoothing_and_fault_recovery(void)
     TEST_ASSERT_TRUE(pt100_counts_to_centi_c(1024U, &temperature));
     TEST_ASSERT_EQUAL_INT32(temperature,
                             app.last_smoothed_temperature_centi_c);
-    TEST_ASSERT_EQUAL_UINT16((uint16_t)(int16_t)temperature, app.last_ir0);
+    TEST_ASSERT_EQUAL_UINT16((uint16_t)test_centi_to_deci(temperature), app.last_ir0);
+}
+
+/* ================================================================== */
+/*  Alarm State Machine tests                                          */
+/* ================================================================== */
+
+void test_alarm_sm_normal_to_warning(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    alarm_sm_init(&sm);
+
+    /* Feed N-1 samples at warning threshold — should NOT transition */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        TEST_ASSERT_FALSE(alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10,
+                                          false, false));
+        TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&sm));
+    }
+
+    /* Nth sample triggers transition */
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10,
+                                     false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_normal_skips_to_alarm(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    alarm_sm_init(&sm);
+
+    /* Feed N samples at alarm threshold — should skip WARNING */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        TEST_ASSERT_FALSE(alarm_sm_update(&sm, ALARM_DEFAULT_A_DECI_C * 10,
+                                          false, false));
+        TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&sm));
+    }
+
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, ALARM_DEFAULT_A_DECI_C * 10,
+                                     false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_ALARM, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_warning_to_alarm(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    alarm_sm_init(&sm);
+
+    /* First get to WARNING state */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES; i++) {
+        alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10, false, false);
+    }
+    TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+
+    /* Now escalate to ALARM */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        TEST_ASSERT_FALSE(alarm_sm_update(&sm, ALARM_DEFAULT_A_DECI_C * 10,
+                                          false, false));
+        TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+    }
+
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, ALARM_DEFAULT_A_DECI_C * 10,
+                                     false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_ALARM, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_hysteresis_clears_warning(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    int32_t below_hyst;
+    alarm_sm_init(&sm);
+
+    /* Get to WARNING */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES; i++) {
+        alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10, false, false);
+    }
+    TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+
+    /* Temperature below (W - H) for N samples clears to NORMAL */
+    below_hyst = (ALARM_DEFAULT_W_DECI_C - ALARM_DEFAULT_H_DECI_C) * 10 - 1;
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        TEST_ASSERT_FALSE(alarm_sm_update(&sm, below_hyst, false, false));
+        TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+    }
+
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, below_hyst, false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_alarm_to_warning_not_normal(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    int32_t below_alarm_hyst;
+    alarm_sm_init(&sm);
+
+    /* Get to ALARM directly */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES; i++) {
+        alarm_sm_update(&sm, ALARM_DEFAULT_A_DECI_C * 10, false, false);
+    }
+    TEST_ASSERT_EQUAL_INT(ALARM_ALARM, alarm_sm_state(&sm));
+
+    /* Drop below (A - H) for N samples → WARNING, not NORMAL */
+    below_alarm_hyst = (ALARM_DEFAULT_A_DECI_C - ALARM_DEFAULT_H_DECI_C) * 10 - 1;
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        TEST_ASSERT_FALSE(alarm_sm_update(&sm, below_alarm_hyst, false, false));
+        TEST_ASSERT_EQUAL_INT(ALARM_ALARM, alarm_sm_state(&sm));
+    }
+
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, below_alarm_hyst, false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_fault_enters_sensor_fault(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    alarm_sm_init(&sm);
+
+    /* Get to WARNING first */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES; i++) {
+        alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10, false, false);
+    }
+    TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+
+    /* Fault immediately transitions to SENSOR_FAULT */
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, 0, true, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_SENSOR_FAULT, alarm_sm_state(&sm));
+
+    /* While fault stays active, no transition */
+    TEST_ASSERT_FALSE(alarm_sm_update(&sm, 0, true, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_SENSOR_FAULT, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_fault_clear_returns_normal(void)
+{
+    alarm_sm_t sm;
+    alarm_sm_init(&sm);
+
+    /* Enter SENSOR_FAULT */
+    alarm_sm_update(&sm, 0, true, false);
+    TEST_ASSERT_EQUAL_INT(ALARM_SENSOR_FAULT, alarm_sm_state(&sm));
+
+    /* Clear returns to NORMAL immediately */
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, 0, false, true));
+    TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&sm));
+
+    /* Debounce counters should be reset — verify by needing full N samples */
+    TEST_ASSERT_FALSE(alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10,
+                                      false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_debounce_reset_on_dip(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    alarm_sm_init(&sm);
+
+    /* Feed N-1 above warning, then 1 below → counter resets */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10, false, false);
+    }
+    TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&sm));
+
+    /* One sample below warning resets debounce */
+    alarm_sm_update(&sm, 0, false, false);
+    TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&sm));
+
+    /* Now need full N samples again */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        TEST_ASSERT_FALSE(alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10,
+                                          false, false));
+    }
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10,
+                                     false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_mixed_warn_then_alarm_enters_warning(void)
+{
+    alarm_sm_t sm;
+    uint8_t i;
+    alarm_sm_init(&sm);
+
+    /* 9 samples in [W, A), then 1 sample >= A:
+     * only 1 sample was >= A, while 10 consecutive were >= W,
+     * so state must transition to WARNING (not skip to ALARM). */
+    for (i = 0U; i < ALARM_DEFAULT_N_SAMPLES - 1U; i++) {
+        TEST_ASSERT_FALSE(alarm_sm_update(&sm, ALARM_DEFAULT_W_DECI_C * 10,
+                                          false, false));
+    }
+    TEST_ASSERT_TRUE(alarm_sm_update(&sm, ALARM_DEFAULT_A_DECI_C * 10,
+                                     false, false));
+    TEST_ASSERT_EQUAL_INT(ALARM_WARNING, alarm_sm_state(&sm));
+}
+
+void test_alarm_sm_end_to_end_pipeline(void)
+{
+    const char *adc_csv = "test_alarm_adc.csv";
+    const char *req_csv = "test_alarm_req.csv";
+    char *argv_fake[3];
+    FILE *adc_fp;
+    FILE *ev_fp;
+    char buf[1024];
+    size_t n;
+    int32_t t = 1;
+
+    adc_fp = fopen(adc_csv, "w");
+    TEST_ASSERT_NOT_NULL(adc_fp);
+    fputs("t_s,adc_counts\n", adc_fp);
+    /* 14 samples at 2715 (~85.5 C) -> 4 to prime median+IIR, then 10 to trigger WARNING */
+    for (; t <= 14; t++) {
+        fprintf(adc_fp, "%d,2715\n", t);
+    }
+    /* Fault open on t=15 -> immediate SENSOR_FAULT */
+    fprintf(adc_fp, "%d,4095\n", t++);
+    /* 10 good samples -> FAULT_CLEAR + SENSOR_FAULT->NORMAL */
+    for (; t <= 25; t++) {
+        fprintf(adc_fp, "%d,2100\n", t);
+    }
+    fclose(adc_fp);
+
+    write_text_file(req_csv, "t_s,frame_hex\n");
+    argv_fake[0] = "run_tests";
+    argv_fake[1] = (char *)adc_csv;
+    argv_fake[2] = (char *)req_csv;
+
+    app_init(&s_test_app);
+    TEST_ASSERT_TRUE(hal_platform_init(3, argv_fake));
+    while (!hal_platform_is_done()) {
+        hal_platform_step();
+        while (app_step_one_sample(&s_test_app)) {}
+    }
+    hal_platform_shutdown();
+
+    TEST_ASSERT_EQUAL_INT(ALARM_NORMAL, alarm_sm_state(&s_test_app.alarm));
+
+    ev_fp = fopen("events.csv", "r");
+    TEST_ASSERT_NOT_NULL(ev_fp);
+    n = fread(buf, 1U, sizeof(buf) - 1U, ev_fp);
+    buf[n] = '\0';
+    fclose(ev_fp);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "14,STATE,NORMAL,WARNING,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "15,FAULT_OPEN,HEALTHY,FAULT_OPEN,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "15,STATE,WARNING,SENSOR_FAULT,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "25,FAULT_CLEAR,FAULT_OPEN,HEALTHY,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "25,STATE,SENSOR_FAULT,NORMAL,"));
+
+    (void)remove(adc_csv);
+    (void)remove(req_csv);
+    (void)remove("events.csv");
+    (void)remove("modbus_responses.csv");
+}
+
+void test_alarm_sm_state_str(void)
+{
+    TEST_ASSERT_EQUAL_STRING("NORMAL",       alarm_sm_state_str(ALARM_NORMAL));
+    TEST_ASSERT_EQUAL_STRING("WARNING",      alarm_sm_state_str(ALARM_WARNING));
+    TEST_ASSERT_EQUAL_STRING("ALARM",        alarm_sm_state_str(ALARM_ALARM));
+    TEST_ASSERT_EQUAL_STRING("SENSOR_FAULT", alarm_sm_state_str(ALARM_SENSOR_FAULT));
 }
 
 void run_rm_core_tests(void)
@@ -682,4 +954,16 @@ void run_rm_core_tests(void)
     RUN_TEST(test_pt100_counts_to_centi_c);
     RUN_TEST(test_app_pt100_conversion_waits_for_median);
     RUN_TEST(test_app_iir_smoothing_and_fault_recovery);
+    /* Alarm SM tests */
+    RUN_TEST(test_alarm_sm_normal_to_warning);
+    RUN_TEST(test_alarm_sm_normal_skips_to_alarm);
+    RUN_TEST(test_alarm_sm_warning_to_alarm);
+    RUN_TEST(test_alarm_sm_hysteresis_clears_warning);
+    RUN_TEST(test_alarm_sm_alarm_to_warning_not_normal);
+    RUN_TEST(test_alarm_sm_fault_enters_sensor_fault);
+    RUN_TEST(test_alarm_sm_fault_clear_returns_normal);
+    RUN_TEST(test_alarm_sm_debounce_reset_on_dip);
+    RUN_TEST(test_alarm_sm_mixed_warn_then_alarm_enters_warning);
+    RUN_TEST(test_alarm_sm_end_to_end_pipeline);
+    RUN_TEST(test_alarm_sm_state_str);
 }

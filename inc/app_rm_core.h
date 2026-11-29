@@ -8,6 +8,7 @@
 #include "fault_det.h"
 #include "median_filter.h"
 #include "pt100.h"
+#include "alarm_sm.h"
 
 #define APP_TEMPERATURE_INVALID INT32_MIN
 #define APP_IR0_UNPRIMED        0x8000U
@@ -26,9 +27,9 @@ typedef struct {
     int32_t        last_temperature_centi_c; /* 0.01 C, or APP_TEMPERATURE_INVALID */
     bool           iir_primed;         /* true once the smoothed value is initialized */
     int32_t        last_smoothed_temperature_centi_c; /* IIR y, or invalid sentinel */
-    uint16_t       last_ir0;           /* signed centidegrees or APP_IR0_UNPRIMED */
-    /* Forward declarations / state structs for your core modules:
-     * alarm_sm_t     alarm;
+    uint16_t       last_ir0;           /* signed deci-degrees or APP_IR0_UNPRIMED */
+    alarm_sm_t     alarm;              /* 4-state alarm state machine         */
+    /* Forward declarations / state structs for Modbus:
      * modbus_ctx_t   modbus;
      */
 } app_ctx_t;
